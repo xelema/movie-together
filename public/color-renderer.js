@@ -584,10 +584,14 @@ export async function nativeHdrPipeline(rendition, bitrate) {
   } catch { return false; }
 }
 
+// Wait briefly for the browser to restore a lost WebGL context before failing playback.
+const CONTEXT_RESTORE_MS = 2000;
+
 export class ColorRenderer {
   constructor(video, color, onFailure, onEvent) {
     this.video = video; this.onFailure = onFailure; this.onEvent = onEvent;
     this.listeners = []; this.disposed = false; this.failed = false; this.contextLost = false; this.sampling = false;
+    this.contextRestoreMs = CONTEXT_RESTORE_MS;
     // Compteurs lus par la télémétrie : tirages réussis, erreurs de draw().
     this.drawn = 0; this.errors = 0;
     this.emit = fields => { try { this.onEvent?.('renderer', fields); } catch { } };
@@ -604,13 +608,24 @@ export class ColorRenderer {
       this.listen(this.canvas, 'webglcontextlost', event => {
         event.preventDefault();
         this.contextLost = true;
+        this.ready = false;
         this.featureSize = null;
         clearTimeout(this.retryTimer);
+        clearTimeout(this.restoreTimer);
         this.stopLoop();
         this.emit({ ctx: 'lost' });
+        this.restoreTimer = setTimeout(() => {
+          this.restoreTimer = undefined;
+          if (this.disposed || !this.contextLost || this.failed) return;
+          this.failed = true;
+          this.emit({ ctx: 'restore-timeout' });
+          this.onFailure('Le rendu des couleurs a été interrompu. Rechargez la page.');
+        }, this.contextRestoreMs);
       });
       this.listen(this.canvas, 'webglcontextrestored', () => {
-        if (this.disposed) return;
+        clearTimeout(this.restoreTimer);
+        this.restoreTimer = undefined;
+        if (this.disposed || this.failed) return;
         try {
           this.initGL();
           this.contextLost = false;
@@ -987,7 +1002,7 @@ export class ColorRenderer {
     return reference[0] <= 3 && reference[1] <= 3 && reference[2] <= 3 ? 'black' : true;
   }
   dispose() {
-    this.disposed = true; clearTimeout(this.retryTimer); this.listeners.forEach(remove => remove());
+    this.disposed = true; clearTimeout(this.retryTimer); clearTimeout(this.restoreTimer); this.listeners.forEach(remove => remove());
     this.resizeObserver?.disconnect();
     this.stopLoop();
     if (this.gl) {

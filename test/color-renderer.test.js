@@ -554,7 +554,8 @@ test('hardware linear LUT filtering matches manual trilinear interpolation withi
   assert.ok(withoutExt.calls3D[0][9] instanceof Uint16Array);
 });
 
-test('webglcontextlost pauses rendering and webglcontextrestored rebuilds and resumes cleanly', t => {
+test('webglcontextlost pauses rendering, restores cleanly, and fails on permanent loss timeout', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const previous = { document: globalThis.document, window: globalThis.window, ResizeObserver: globalThis.ResizeObserver };
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
@@ -590,16 +591,16 @@ test('webglcontextlost pauses rendering and webglcontextrestored rebuilds and re
       : { className: '', style: {}, remove() {} },
   };
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
-  const video = {
+  const makeVideo = () => ({
     readyState: 4, videoWidth: 1920, videoHeight: 1080, currentTime: 1, paused: false,
     addEventListener() {}, removeEventListener() {},
     parentElement: { append() {} },
     textTracks: { addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {} },
     requestVideoFrameCallback: () => 1, cancelVideoFrameCallback() {},
-  };
+  });
   const failures = [], events = [];
   const renderer = new ColorRenderer(
-    video,
+    makeVideo(),
     { version: 1, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'smpte2084', peakNits: 1000 },
     message => failures.push(message),
     (type, fields) => events.push({ type, ...fields }),
@@ -607,20 +608,25 @@ test('webglcontextlost pauses rendering and webglcontextrestored rebuilds and re
   const initialPrograms = programsBuilt;
   const initialDraws = draws;
   assert.ok(initialDraws >= 1);
+  assert.equal(renderer.ready, true);
 
-  // Context lost pauses rendering without failing the session.
+  // Context lost pauses rendering and marks renderer not ready without failing immediately.
   let prevented = false;
   canvasListeners.get('webglcontextlost')({ preventDefault() { prevented = true; } });
   assert.equal(prevented, true);
   assert.equal(renderer.contextLost, true);
+  assert.equal(renderer.ready, false);
   assert.equal(renderer.failed, false);
   assert.deepEqual(failures, []);
   renderer.draw();
   assert.equal(draws, initialDraws);
 
-  // Context restored rebuilds GL resources and resumes drawing.
+  // Context restored before timeout cancels the timer, rebuilds GL resources and resumes drawing.
+  t.mock.timers.tick(500);
   canvasListeners.get('webglcontextrestored')();
+  t.mock.timers.tick(3000);
   assert.equal(renderer.contextLost, false);
+  assert.equal(renderer.ready, true);
   assert.equal(renderer.failed, false);
   assert.deepEqual(failures, []);
   assert.equal(programsBuilt, initialPrograms * 2);
@@ -628,15 +634,52 @@ test('webglcontextlost pauses rendering and webglcontextrestored rebuilds and re
   assert.ok(events.some(e => e.ctx === 'lost'));
   assert.ok(events.some(e => e.ctx === 'restored'));
 
-  // Only a failure during restoration itself invokes onFailure.
+  // Permanent context loss without restore fails after the bounded restore timeout.
   canvasListeners.get('webglcontextlost')({ preventDefault() {} });
-  linkOk = false;
-  canvasListeners.get('webglcontextrestored')();
+  t.mock.timers.tick(1999);
+  assert.equal(renderer.failed, false);
+  assert.deepEqual(failures, []);
+  t.mock.timers.tick(1);
   assert.equal(renderer.failed, true);
   assert.equal(failures.length, 1);
   assert.match(failures[0], /rendu des couleurs/);
-  assert.ok(events.some(e => e.ctx === 'restore-failed'));
+  assert.ok(events.some(e => e.ctx === 'restore-timeout'));
+  // A late webglcontextrestored after timeout failure must not resurrect the failed renderer.
+  const programsAfterTimeout = programsBuilt;
+  canvasListeners.get('webglcontextrestored')();
+  assert.equal(programsBuilt, programsAfterTimeout);
+  assert.equal(renderer.failed, true);
   renderer.dispose();
+
+  // Failure during restoration itself invokes onFailure immediately.
+  const failures2 = [], events2 = [];
+  const renderer2 = new ColorRenderer(
+    makeVideo(),
+    { version: 1, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'smpte2084', peakNits: 1000 },
+    message => failures2.push(message),
+    (type, fields) => events2.push({ type, ...fields }),
+  );
+  canvasListeners.get('webglcontextlost')({ preventDefault() {} });
+  linkOk = false;
+  canvasListeners.get('webglcontextrestored')();
+  assert.equal(renderer2.failed, true);
+  assert.equal(failures2.length, 1);
+  assert.match(failures2[0], /rendu des couleurs/);
+  assert.ok(events2.some(e => e.ctx === 'restore-failed'));
+  renderer2.dispose();
+
+  // Disposing while waiting for context restore cancels the restore timer.
+  linkOk = true;
+  const failures3 = [];
+  const renderer3 = new ColorRenderer(
+    makeVideo(),
+    { version: 1, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'smpte2084', peakNits: 1000 },
+    message => failures3.push(message),
+  );
+  canvasListeners.get('webglcontextlost')({ preventDefault() {} });
+  renderer3.dispose();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(failures3, []);
 });
 
 test('updateCaptions memoizes unchanged cues and avoids redundant DOM rebuilds or offsetTop reads', () => {
