@@ -88,6 +88,11 @@ test('connect, commands and phase moves are journaled with their cause', async t
 
   client.socket.close();
   await new Promise(resolve => client.socket.on('close', resolve));
+  // Wait for the server-side close handler to flush the disconnect journal entry.
+  const deadline = Date.now() + 2000;
+  while (!lines.some(line => line.type === 'disconnect') && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
   const disconnect = lines.find(line => line.type === 'disconnect');
   assert.equal(disconnect.member, memberId);
   assert.equal(disconnect.reason, 'client');

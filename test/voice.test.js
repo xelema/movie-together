@@ -222,6 +222,29 @@ test('cancel, disconnect and the listening limit always release the room lock', 
   assert.ok(again);
 });
 
+test('first PCM frame resets the server listenMs deadline so permission delays do not clip speech', async t => {
+  const { admin, createRoom, open, send, service, hub } = await boot(t, {
+    timing: { listenMs: 260 }, patch: { voiceCooldown: 0 } });
+  const room = await createRoom({ code: 'timer-reset-room', voice: true });
+  const a = await open(room.id, admin, 'Alex');
+  send(a, 'start', 'fr');
+  await a.waitFor(m => m.state === 'started');
+  // Simulate spending most of listenMs on the browser mic permission prompt.
+  await new Promise(resolve => setTimeout(resolve, 160));
+  a.socket.send(tone(300, 2));
+  await a.settle();
+  // Past the original 260 ms mark (160 + 140 = 300 ms), the prise is still listening
+  // because the first PCM frame granted a fresh 260 ms listening window.
+  await new Promise(resolve => setTimeout(resolve, 140));
+  assert.equal(hub.get(room.id).utterance?.state, 'listening');
+  a.socket.send(tone(300, 2));
+  await a.settle();
+  assert.equal(hub.get(room.id).utterance?.bytes, 960 * 4);
+  const result = await a.waitFor(m => m.type === 'voice' && m.state === 'result');
+  assert.equal(result.text, '영화 안녕하세요.');
+  assert.equal(service.sessions.length, 1);
+});
+
 test('a cancelled prise frees the lock, closes upstream and withdraws partials', async t => {
   const { admin, createRoom, join, open, voice, send, service } = await boot(t, { patch: { voiceCooldown: 0 } });
   const room = await createRoom({ code: 'cancel-room', voice: true });
@@ -275,6 +298,71 @@ test('silence and noise are refused locally before any provider session', async 
   assert.equal(service.sessions.length, 1);
   await prise(tone(), 'result');
   assert.equal(service.sessions.length, 2);
+});
+
+test('sliding window gate accepts speech after long silence and rejects a 1-frame impulse', async t => {
+  const { admin, createRoom, open, send, service } = await boot(t, {
+    patch: { voiceCooldown: 0, voiceQuota: 10 } });
+  const room = await createRoom({ code: 'gate-window-room', voice: true });
+  const a = await open(room.id, admin, 'Alex');
+  const prise = async chunks => {
+    const since = a.messages.length;
+    send(a, 'start', 'fr');
+    await a.waitFor(m => m.state === 'started', since);
+    for (const chunk of chunks) a.socket.send(chunk);
+    send(a, 'stop');
+    return a.waitFor(m => m.state === 'failed' || m.state === 'result', since);
+  };
+  // A single 30 ms click or impulse must not open a billed provider session.
+  const clickOnly = await prise([tone(300, 1)]);
+  assert.equal(clickOnly.state, 'failed');
+  assert.equal(clickOnly.error, 'no-speech');
+  const clickThenSilence = await prise([tone(300, 1), silence(5), silence(5)]);
+  assert.equal(clickThenSilence.error, 'no-speech');
+  const spacedClicks = await prise([tone(300, 1), silence(5), silence(5), tone(300, 1)]);
+  assert.equal(spacedClicks.error, 'no-speech');
+  assert.equal(service.sessions.length, 0);
+  // Three seconds of thinking silence (100 frames) followed by soft speech still passes.
+  const softSpeech = Buffer.alloc(960 * 4);
+  for (let i = 0; i < softSpeech.length / 2; i++) {
+    softSpeech.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 300 * i / 16000) * 0.05 * 32767), i * 2);
+  }
+  const chunks = [];
+  for (let i = 0; i < 20; i++) chunks.push(silence(5));
+  chunks.push(softSpeech);
+  const afterSilence = await prise(chunks);
+  assert.equal(afterSilence.state, 'result');
+  assert.equal(service.sessions.length, 1);
+});
+
+test('short neutral words, numbers and bilingual loanwords pass script consistency', async t => {
+  const { admin, createRoom, open, send, service } = await boot(t, {
+    patch: { voiceCooldown: 0, voiceQuota: 20 } });
+  const room = await createRoom({ code: 'bilingual-room', voice: true });
+  const a = await open(room.id, admin, 'Alex');
+  const prise = async (lang, result) => {
+    service.nextResult = result;
+    const since = a.messages.length;
+    send(a, 'start', lang);
+    await a.waitFor(m => m.state === 'started', since);
+    a.socket.send(tone());
+    send(a, 'stop');
+    return a.waitFor(m => m.state === 'failed' || m.state === 'result', since);
+  };
+  for (const [lang, result] of [
+    ['fr', { heard: 'OK', text: 'OK' }],
+    ['fr', { heard: '123', text: '123' }],
+    ['fr', { heard: 'Netflix', text: '넷플릭스' }],
+    ['fr', { heard: "J'adore le 김치.", text: '김치 좋아해요.' }],
+    ['fr', { heard: '오빠', text: '오빠' }],
+    ['ko', { heard: 'OK', text: 'OK.' }],
+    ['ko', { heard: '123', text: '123' }],
+    ['ko', { heard: 'Netflix 봐요.', text: 'Je regarde Netflix.' }],
+  ]) {
+    const outcome = await prise(lang, result);
+    assert.equal(outcome.state, 'result', `${lang} ${JSON.stringify(result)}`);
+    assert.equal(outcome.text, result.text);
+  }
 });
 
 test('empty or direction-inconsistent output fails locally after the call', async t => {

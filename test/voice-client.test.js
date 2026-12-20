@@ -28,13 +28,19 @@ const fakeButton = () => {
     addEventListener: (type, fn) => { (listeners[type] ??= []).push(fn); },
     removeEventListener: (type, fn) => { listeners[type] = (listeners[type] ?? []).filter(f => f !== fn); },
     setAttribute(name, value) { this.attributes[name] = value; },
-    click() { for (const fn of listeners.click ?? []) fn(); },
+    click() { return Promise.all((listeners.click ?? []).map(fn => fn())); },
   };
 };
 class FakeAudioContext {
-  constructor() { this.audioWorklet = { addModule: async () => {} }; this.destination = {}; }
+  static instances = [];
+  constructor() {
+    this.audioWorklet = { addModule: async () => {} };
+    this.destination = {};
+    this.closed = false;
+    FakeAudioContext.instances.push(this);
+  }
   createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
-  close() { return Promise.resolve(); }
+  close() { this.closed = true; return Promise.resolve(); }
 }
 class FakeWorkletNode {
   static instances = [];
@@ -42,7 +48,7 @@ class FakeWorkletNode {
   connect() { this.connected = true; }
   disconnect() { this.connected = false; }
 }
-const stubCapture = t => {
+const stubCapture = (t, { getUserMedia } = {}) => {
   const saved = ['AudioContext', 'AudioWorkletNode', 'navigator', 'localStorage']
     .map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
   const storage = {};
@@ -50,15 +56,20 @@ const stubCapture = t => {
     configurable: true, writable: true,
     value: { getItem: key => storage[key] ?? null, setItem: (key, value) => { storage[key] = value; } },
   });
+  FakeAudioContext.instances = [];
+  FakeWorkletNode.instances = [];
   const streams = [];
-  const track = { enabled: true, stopped: false, stop() { this.stopped = true; } };
+  const makeStream = () => {
+    const track = { enabled: true, stopped: false, stop() { this.stopped = true; } };
+    const stream = { track, getAudioTracks: () => [track], getTracks: () => [track] };
+    streams.push(stream);
+    return stream;
+  };
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true, writable: true,
-    value: { languages: ['fr'], mediaDevices: { getUserMedia: async () => {
-      const stream = { track, getAudioTracks: () => [track], getTracks: () => [track] };
-      streams.push(stream);
-      return stream;
-    } } },
+    value: { languages: ['fr'], mediaDevices: { getUserMedia: getUserMedia
+      ? () => getUserMedia(makeStream)
+      : async () => makeStream() } },
   });
   globalThis.AudioContext = FakeAudioContext;
   globalThis.AudioWorkletNode = FakeWorkletNode;
@@ -68,16 +79,17 @@ const stubCapture = t => {
       else delete globalThis[name];
     }
   });
-  return { streams, track, storage };
+  return { streams, storage, makeStream };
 };
 
 test('a saturated socket aborts the prise: local error, clean teardown, retry works', async t => {
-  const { streams, track } = stubCapture(t);
+  const { streams } = stubCapture(t);
   const mic = fakeButton(), local = { textContent: '', hidden: true, dataset: {} }, supertitle = { textContent: '', hidden: true, dataset: {} };
   const player = { sent: [], send(message) { this.sent.push(message); }, sendFrame: () => false };
   const voice = attachVoice({ mic, local, supertitle, player, t: fr => fr, label: message => message });
-  mic.click();
+  const firstTap = mic.click();
   assert.equal(mic.dataset.state, 'starting');
+  await firstTap;
   await voice.message({ state: 'started', utterance: 'u1', seq: 1 });
   assert.equal(mic.dataset.state, 'listening');
   // The worklet's next PCM frame meets a socket that cannot take it (#40).
@@ -92,18 +104,20 @@ test('a saturated socket aborts the prise: local error, clean teardown, retry wo
     { type: 'voice', action: 'cancel' },
   ]);
   assert.equal(FakeWorkletNode.instances.at(-1).connected, false);
-  assert.equal(track.enabled, false);
+  assert.equal(streams[0].track.enabled, false);
+  assert.equal(streams[0].track.stopped, true);
   assert.equal(supertitle.hidden, true);
   assert.equal(mic.attributes['aria-label'], 'Réessayer de parler');
-  // The participant retries: the kept stream arms again without a new
-  // permission prompt and the granted prise goes back to listening.
-  mic.click();
+  // Retry acquires a fresh mic stream after the previous track was released.
+  const retryTap = mic.click();
   assert.equal(mic.dataset.state, 'starting');
+  await retryTap;
   await voice.message({ state: 'started', utterance: 'u2', seq: 2 });
   assert.equal(mic.dataset.state, 'listening');
   assert.equal(local.hidden, true);
-  assert.equal(track.enabled, true);
-  assert.equal(streams.length, 1);
+  assert.equal(streams[1].track.enabled, true);
+  assert.equal(streams[1].track.stopped, false);
+  assert.equal(streams.length, 2);
   assert.deepEqual(player.sent.at(-1), { type: 'voice', action: 'start', lang: 'fr' });
   // Le texte compris reste local, sans préfixe et marqué pour l'italique (#47).
   await voice.message({ state: 'understood', utterance: 'u2', seq: 2, text: 'Bonjour le film.' });
@@ -112,7 +126,7 @@ test('a saturated socket aborts the prise: local error, clean teardown, retry wo
   clearTimeout(local.hideTimer);
   voice.dispose();
   assert.equal(mic.dataset.state, 'idle');
-  assert.equal(track.stopped, true);
+  assert.equal(streams[1].track.stopped, true);
 });
 
 // La langue d'interface au premier appui fixe le sens (#44) : une interface
@@ -123,8 +137,96 @@ test('the start request carries the interface language of the speaker', async t 
   const mic = fakeButton(), local = { textContent: '', hidden: true, dataset: {} }, supertitle = { textContent: '', hidden: true, dataset: {} };
   const player = { sent: [], send(message) { this.sent.push(message); }, sendFrame: () => true };
   const voice = attachVoice({ mic, local, supertitle, player, t: (fr, ko) => ko, label: message => message });
-  mic.click();
+  await mic.click();
   assert.deepEqual(player.sent, [{ type: 'voice', action: 'start', lang: 'ko' }]);
+  voice.dispose();
+});
+
+test('stopSpeaking and fail immediately stop mic tracks to release audio hardware', async t => {
+  const { streams } = stubCapture(t);
+  const mic = fakeButton(), local = { textContent: '', hidden: true, dataset: {} }, supertitle = { textContent: '', hidden: true, dataset: {} };
+  const player = { sent: [], send(message) { this.sent.push(message); }, sendFrame: () => true };
+  const voice = attachVoice({ mic, local, supertitle, player, t: fr => fr, label: message => message });
+  await mic.click();
+  await voice.message({ state: 'started', utterance: 'u1', seq: 1 });
+  assert.equal(mic.dataset.state, 'listening');
+  assert.equal(streams[0].track.stopped, false);
+  // Second tap ends speaking and stops the track right away so Bluetooth returns to A2DP.
+  await mic.click();
+  assert.equal(mic.dataset.state, 'processing');
+  assert.equal(streams[0].track.enabled, false);
+  assert.equal(streams[0].track.stopped, true);
+  assert.deepEqual(player.sent.at(-1), { type: 'voice', action: 'stop' });
+  await voice.message({ state: 'result', utterance: 'u1', seq: 1, text: '안녕' });
+  clearTimeout(supertitle.hideTimer);
+  // A server refusal during starting also stops the acquired track immediately.
+  await mic.click();
+  assert.equal(streams.length, 2);
+  assert.equal(streams[1].track.stopped, false);
+  await voice.message({ state: 'failed', error: 'busy', message: 'Un participant parle déjà.' });
+  assert.equal(mic.dataset.state, 'error');
+  assert.equal(streams[1].track.enabled, false);
+  assert.equal(streams[1].track.stopped, true);
+  clearTimeout(local.hideTimer);
+  voice.dispose();
+});
+
+test('tap sends start immediately while arming mic in gesture and stops orphan or refused streams', async t => {
+  const pending = [];
+  let calls = 0;
+  const { streams } = stubCapture(t, {
+    getUserMedia: makeStream => {
+      calls++;
+      return new Promise((resolve, reject) => {
+        pending.push({ resolve: () => resolve(makeStream()), reject });
+      });
+    },
+  });
+  const mic = fakeButton(), local = { textContent: '', hidden: true, dataset: {} }, supertitle = { textContent: '', hidden: true, dataset: {} };
+  const player = { sent: [], send(message) { this.sent.push(message); }, sendFrame: () => true };
+  const voice = attachVoice({ mic, local, supertitle, player, t: fr => fr, label: message => message });
+  // Tap 1: AudioContext, getUserMedia and voice start all fire inside the gesture,
+  // so a busy refusal arrives immediately even while the permission prompt is open.
+  mic.click();
+  assert.equal(mic.dataset.state, 'starting');
+  assert.equal(FakeAudioContext.instances.length, 1);
+  assert.equal(calls, 1);
+  assert.deepEqual(player.sent, [{ type: 'voice', action: 'start', lang: 'fr' }]);
+  await voice.message({ state: 'failed', error: 'busy', message: 'Un participant parle déjà.' });
+  assert.equal(mic.dataset.state, 'error');
+  clearTimeout(local.hideTimer);
+  // Tap 2 overlaps the still-pending first prompt and is also refused as busy.
+  mic.click();
+  assert.equal(calls, 2);
+  await voice.message({ state: 'failed', error: 'busy', message: 'Un participant parle déjà.' });
+  assert.equal(mic.dataset.state, 'error');
+  clearTimeout(local.hideTimer);
+  // Both delayed grants resolve after refusal: both tracks are muted and stopped.
+  pending.splice(0).forEach(entry => entry.resolve());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(streams.length, 2);
+  assert.equal(streams[0].track.enabled, false);
+  assert.equal(streams[0].track.stopped, true);
+  assert.equal(streams[1].track.enabled, false);
+  assert.equal(streams[1].track.stopped, true);
+  // A stale server started message while in error is cancelled without leaving error state.
+  player.sent.length = 0;
+  await voice.message({ state: 'started', utterance: 'ghost', seq: 99 });
+  assert.equal(mic.dataset.state, 'error');
+  assert.deepEqual(player.sent, [{ type: 'voice', action: 'cancel' }]);
+  // A denied permission after started cancels the server utterance cleanly.
+  player.sent.length = 0;
+  mic.click();
+  const started = voice.message({ state: 'started', utterance: 'u3', seq: 3 });
+  pending.shift().reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+  await started;
+  assert.equal(mic.dataset.state, 'error');
+  assert.equal(local.textContent, 'Micro refusé.');
+  assert.deepEqual(player.sent, [
+    { type: 'voice', action: 'start', lang: 'fr' },
+    { type: 'voice', action: 'cancel' },
+  ]);
+  clearTimeout(local.hideTimer);
   voice.dispose();
 });
 
@@ -177,7 +279,7 @@ test('a failure card clears itself after RESULT_MS without eating the next trans
   const mic = fakeButton(), local = { textContent: '', hidden: true, dataset: {} }, supertitle = { textContent: '', hidden: true, dataset: {} };
   const player = { sent: [], send(message) { this.sent.push(message); }, sendFrame: () => true };
   const voice = attachVoice({ mic, local, supertitle, player, t: fr => fr, label: message => message });
-  mic.click();
+  await mic.click();
   await voice.message({ state: 'failed', error: 'no-speech', message: 'Aucune parole détectée.' });
   assert.equal(mic.dataset.state, 'error');
   assert.equal(local.hidden, false);
@@ -189,7 +291,7 @@ test('a failure card clears itself after RESULT_MS without eating the next trans
   assert.equal(local.hidden, true);
   // La prise suivante affiche son texte compris pour sa fenêtre pleine :
   // le minuteur de l'echec precedent ne l'emporte pas.
-  mic.click();
+  await mic.click();
   await voice.message({ state: 'started', utterance: 'u2', seq: 2 });
   t.mock.timers.tick(4000);
   await voice.message({ state: 'heard', utterance: 'u2', seq: 2, text: 'Bonjour.' });
