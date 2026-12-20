@@ -91,26 +91,19 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     ...room.engine.memberStatus(id),
   }));
 
-  const movieForRoom = (room, { cached = false } = {}) => {
-    if (!room.movieId) return null;
-    if (cached && room.movieCache?.id === room.movieId) return room.movieCache.value;
-    const value = movieFor(room.movieId);
-    room.movieCache = { id: room.movieId, value };
-    return value;
-  };
-
   // Waiting diagnostics are for the host, guests only need the shared bit.
-  const statePayload = (room, snapshot, members, { details = true, cachedMovie = false } = {}) => ({
+  const statePayload = (room, snapshot, members, movie, { details = true } = {}) => ({
     type: 'state', roomId: room.id, code: room.code,
     probe: !!room.probe, languages: room.languages ?? room.voice?.pair ?? ['fr', 'ko'],
     ...(room.voice ? { voice: room.voice } : {}), ...(room.webcam ? { webcam: room.webcam } : {}),
-    state: snapshot, movie: movieForRoom(room, { cached: cachedMovie }),
+    state: snapshot, movie,
     sync: { minBuffer: room.engine.minBuffer, lowBuffer: room.engine.lowBuffer },
     members: details ? members : members.map(({ id, name, waiting }) => ({ id, name, waiting })),
   });
 
   const state = (room, { details = true } = {}) =>
-    statePayload(room, room.engine.snapshot(), memberDetails(room), { details });
+    statePayload(room, room.engine.snapshot(), memberDetails(room),
+      room.movieId ? movieFor(room.movieId) : null, { details });
 
   // Phase moves and per-member waiting signatures are logged on change only:
   // a stuck séance leaves one line naming the gate that blocks it.
@@ -158,12 +151,13 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       else guests.push(client);
     }
     if (!admins.length && !guests.length) return;
+    const movie = room.movieId ? movieFor(room.movieId) : null;
     if (admins.length) {
-      const full = JSON.stringify(statePayload(room, snapshot, members, { details: true, cachedMovie: true }));
+      const full = JSON.stringify(statePayload(room, snapshot, members, movie, { details: true }));
       for (const client of admins) client.send(full);
     }
     if (guests.length) {
-      const guest = JSON.stringify(statePayload(room, snapshot, members, { details: false, cachedMovie: true }));
+      const guest = JSON.stringify(statePayload(room, snapshot, members, movie, { details: false }));
       for (const client of guests) client.send(guest);
     }
   };
@@ -441,7 +435,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       // after disconnect, for the room's whole life. memberSessions garde la
       // session de chaque memberId : un signal adressé à un socket mort reste
       // routable vers le socket vivant de la même session.
-      seenMembers: new Set(), memberSessions: new Map(), reported: new Map(), movieCache: null };
+      seenMembers: new Set(), memberSessions: new Map(), reported: new Map() };
     room.languages = Object.freeze([...languages]);
     // Traduction vocale : capacité figée à la création. La disponibilité reflète
     // le service injecté, absent tant qu'aucun fournisseur n'est câblé.
@@ -564,7 +558,6 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         ua: request.headers['user-agent'], ip: request.socket.remoteAddress,
         sockets: [...room.clients].filter(client => client.session === session).length,
         sessions: countSessions(room), members: room.engine.members.size });
-      room.movieCache = null;
       broadcast(room);
       ws.on('pong', () => { ws.alive = true; });
       ws.on('error', () => {});
@@ -676,7 +669,6 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         // destinataire et sa vignette retombe sur l'attente. Un socket supplanté
         // (reconnexion de la même session) n'annonce rien : le pair est toujours
         // là, derrière son socket neuf, et sa vignette doit rester en place.
-        if (room.clients.size === 0) room.movieCache = null;
         if (room.webcam && ![...room.clients].some(client => client.session === ws.session)) {
           const left = JSON.stringify({ type: 'webcam', action: 'peer-left', from: id });
           for (const client of room.clients) {
@@ -728,7 +720,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       expires: room.expires, participants: countSessions(room),
       link: `${origin}/#invite=${room.code}` })),
     setMovie(room, movie) {
-      room.movieId = movie.id; room.movieCache = null; room.engine.load(movie.duration);
+      room.movieId = movie.id; room.engine.load(movie.duration);
       record(room, { type: 'movie', movie: movie.id, duration: movie.duration });
       broadcast(room);
     },

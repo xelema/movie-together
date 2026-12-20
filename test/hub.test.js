@@ -248,9 +248,10 @@ test('webcam signaling never echoes to same-session or superseded sockets', asyn
   assert.equal(a1.webcam.length, 0);
 });
 
-test('tick skips idle empty rooms and broadcast caches movieFor and serializes only needed roles', async t => {
+test('tick skips idle empty rooms and broadcast shares one movieFor lookup across roles', async t => {
   let movieCalls = 0;
   let movieTitle = 'First Film';
+  let movieGen = 'gen-1';
   const sessions = new Map();
   const sessionFor = request => {
     const name = /s=([\w-]+)/.exec(request.headers.cookie ?? '')?.[1];
@@ -260,7 +261,7 @@ test('tick skips idle empty rooms and broadcast caches movieFor and serializes o
   };
   const hub = stubHub({ tickMs: 40 }, {
     sessionFor, canAccess: () => true,
-    movieFor: id => { movieCalls++; return { id, title: movieTitle }; },
+    movieFor: id => ({ id, title: movieTitle, generation: movieGen, seq: ++movieCalls }),
   });
   const server = http.createServer();
   hub.attach(server);
@@ -286,24 +287,28 @@ test('tick skips idle empty rooms and broadcast caches movieFor and serializes o
     ws.on('error', reject);
   });
 
-  // Guest-only room receives guest payload (no diagnostics) and caches movieFor across ticks.
+  // Guest-only room receives guest payload without admin diagnostics.
   const guest = await open('guest');
-  await until(() => guest.states.length >= 3, { socket: guest, label: 'guest ticks' });
-  assert.equal(movieCalls, 1);
+  await until(() => guest.states.length >= 2, { socket: guest, label: 'guest ticks' });
   assert.equal('reason' in guest.states.at(-1).members[0], false);
   assert.equal(guest.states.at(-1).movie.title, 'First Film');
 
-  // Admin connects: cache refreshes once on connect, admin receives full diagnostics, ticks keep cache.
+  // Mixed admin + guest room shares a single movieFor lookup per broadcast (never 2x).
   const admin = await open('admin');
-  await until(() => admin.states.length >= 3, { socket: admin, label: 'admin ticks' });
-  assert.equal(movieCalls, 2);
+  await until(() => admin.states.length >= 4, { socket: admin, label: 'mixed ticks' });
+  for (let i = 1; i < admin.states.length; i++) {
+    assert.equal(admin.states[i].movie.seq, admin.states[i - 1].movie.seq + 1);
+  }
+  const sharedSeq = admin.states.at(-1).movie.seq;
+  await until(() => guest.states.some(s => s.movie?.seq === sharedSeq), { socket: guest, label: 'shared seq on guest' });
   assert.equal('reason' in admin.states.at(-1).members[0], true);
   assert.equal('reason' in guest.states.at(-1).members[0], false);
 
-  // Switching the movie invalidates the cache immediately.
-  movieTitle = 'Second Film';
-  hub.setMovie(room, { id: 'movie-2', duration: 120 });
-  await until(() => guest.states.at(-1)?.movie?.id === 'movie-2', { socket: guest, label: 'new movie' });
-  assert.equal(movieCalls, 3);
-  assert.equal(guest.states.at(-1).movie.title, 'Second Film');
+  // In-place movie mutations (same movieId, updated title/generation) reach live clients on the next broadcast.
+  movieTitle = 'Renamed Film';
+  movieGen = 'gen-2';
+  await until(() => guest.states.at(-1)?.movie?.generation === 'gen-2' && admin.states.at(-1)?.movie?.generation === 'gen-2',
+    { socket: guest, label: 'in-place movie update' });
+  assert.equal(guest.states.at(-1).movie.title, 'Renamed Film');
+  assert.equal(admin.states.at(-1).movie.title, 'Renamed Film');
 });
