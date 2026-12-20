@@ -25,7 +25,11 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-env_var() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -1; }
+env_var() { [[ -f $2 ]] || return 0; sed -n "s/^$1=//p" "$2" | head -1; }
+sh_quote() {
+  local sq="'" q="'\''"
+  printf "'%s'" "${1//"$sq"/$q}"
+}
 
 # SSH_HOST explicite est pris tel quel ; sinon la liste par defaut vient de .env.
 if [[ -z ${SSH_HOST:-} ]]; then
@@ -61,7 +65,22 @@ fi
 
 echo ">> Construction de l'archive"
 TARBALL=$(mktemp)
-trap 'rm -f "$TARBALL"' EXIT
+SECRETS_FILE=$(umask 077 && mktemp)
+cleanup_local() {
+  if [[ -n ${TARBALL:-} ]]; then rm -f -- "$TARBALL"; fi
+  if [[ -n ${SECRETS_FILE:-} ]]; then rm -f -- "$SECRETS_FILE"; fi
+}
+trap cleanup_local EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+chmod 600 "$SECRETS_FILE"
+{
+  printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY"
+  printf 'GOOGLE_API_KEY=%s\n' "$GOOGLE_API_KEY"
+  printf 'ADMIN_PASSWORD_FR_KO=%s\n' "$ADMIN_PASSWORD_FR_KO"
+  printf 'ADMIN_PASSWORD_FR_VI=%s\n' "$ADMIN_PASSWORD_FR_VI"
+} > "$SECRETS_FILE"
 tar -czf "$TARBALL" \
   --exclude='./.git' \
   --exclude='./node_modules' \
@@ -77,31 +96,54 @@ tar -czf "$TARBALL" \
   .
 
 deploy_one() {
-  local host=$1
+  local host=$1 remote_dir_q push_cmd upload_cmd remote_tgz remote_tgz_q
+  remote_dir_q=$(sh_quote "$REMOTE_DIR")
+
   echo ">> Connexion a $host"
   ssh "${SSH_OPTS[@]}" "$host" 'echo connecte'
 
   if [[ -n $PUSH_ENV ]]; then
     echo ">> Envoi de $PUSH_ENV comme .env distant"
-    scp "${SSH_OPTS[@]}" "$PUSH_ENV" "$host:/tmp/movie-night.env"
-    ssh "${SSH_OPTS[@]}" "$host" \
-      "mkdir -p \"$REMOTE_DIR\" 2>/dev/null || sudo mkdir -p \"$REMOTE_DIR\";" \
-      "install -m 600 /tmp/movie-night.env \"$REMOTE_DIR/.env\" 2>/dev/null || sudo install -m 600 /tmp/movie-night.env \"$REMOTE_DIR/.env\""
+    push_cmd='case $1 in /*) d=$1 ;; *) d=$HOME/$1 ;; esac; case $d in "$HOME"|"/"|"") echo "REMOTE_DIR invalide : $d" >&2; exit 1 ;; esac; f=$(umask 077 && mktemp); cleanup() { if [[ -n ${f:-} ]]; then rm -f -- "$f"; fi; }; trap cleanup EXIT; trap "exit 129" HUP; trap "exit 130" INT; trap "exit 143" TERM; chmod 600 "$f"; cat > "$f"; mkdir -p "$d" 2>/dev/null || sudo mkdir -p "$d"; install -m 600 "$f" "$d/.env" 2>/dev/null || sudo install -m 600 "$f" "$d/.env"'
+    ssh "${SSH_OPTS[@]}" "$host" "bash -euo pipefail -c $(sh_quote "$push_cmd") _ $remote_dir_q" < "$PUSH_ENV"
   fi
 
   echo ">> Envoi du projet vers $host"
-  cat "$TARBALL" | ssh "${SSH_OPTS[@]}" "$host" "mkdir -p \"$REMOTE_DIR\" 2>/dev/null || sudo mkdir -p \"$REMOTE_DIR\"; cat > /tmp/movie-night-deploy.tgz"
+  upload_cmd='case $1 in /*) d=$1 ;; *) d=$HOME/$1 ;; esac; case $d in "$HOME"|"/"|"") echo "REMOTE_DIR invalide : $d" >&2; exit 1 ;; esac; mkdir -p "$d" >/dev/null 2>&1 || sudo mkdir -p "$d" >/dev/null; f=$(umask 077 && mktemp); ok=0; cleanup() { if (( ! ok )) && [[ -n ${f:-} ]]; then rm -f -- "$f"; fi; }; trap cleanup EXIT; trap "exit 129" HUP; trap "exit 130" INT; trap "exit 143" TERM; cat > "$f"; ok=1; printf "%s\n" "$f"'
+  remote_tgz=$(ssh "${SSH_OPTS[@]}" "$host" "bash -euo pipefail -c $(sh_quote "$upload_cmd") _ $remote_dir_q" < "$TARBALL")
+  [[ -n $remote_tgz ]] || { echo "Echec d'envoi de l'archive vers $host" >&2; exit 1; }
+  remote_tgz_q=$(sh_quote "$remote_tgz")
 
   echo ">> Extraction et reconstruction sur $host"
-  ssh "${SSH_OPTS[@]}" "$host" bash -s -- "$REMOTE_DIR" "$GEMINI_API_KEY" "$GOOGLE_API_KEY" "$ADMIN_PASSWORD_FR_KO" "$ADMIN_PASSWORD_FR_VI" <<'REMOTE'
+  {
+    cat <<'REMOTE_HEAD'
 set -euo pipefail
+APP_DIR=
+REMOTE_TGZ=$2
+FSUDO=
+TMP_DIR=
+SECRETS_FILE=$(umask 077 && mktemp)
+cleanup() {
+  if [[ -n ${SECRETS_FILE:-} ]]; then rm -f -- "$SECRETS_FILE"; fi
+  if [[ -n ${REMOTE_TGZ:-} ]]; then rm -f -- "$REMOTE_TGZ"; fi
+  if [[ -n ${TMP_DIR:-} ]]; then ${FSUDO:-} rm -rf -- "$TMP_DIR"; fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+chmod 600 "$SECRETS_FILE"
+base64 -d > "$SECRETS_FILE" <<'__SECRETS_B64__'
+REMOTE_HEAD
+    base64 < "$SECRETS_FILE"
+    printf '__SECRETS_B64__\n'
+    cat <<'REMOTE_BODY'
 case $1 in /*) APP_DIR=$1 ;; *) APP_DIR=$HOME/$1 ;; esac
 
 # Refuse de vider un dossier sensible si REMOTE_DIR est mal configure.
 case $APP_DIR in "$HOME"|"/"|"") echo "REMOTE_DIR invalide : $APP_DIR" >&2; exit 1 ;; esac
 
 # Certains fichiers distants peuvent appartenir a root (ex. .env cree via sudo).
-FSUDO=
 if [[ -d $APP_DIR && ! -w $APP_DIR ]] || [[ -f $APP_DIR/.env && ! -r $APP_DIR/.env ]]; then
   FSUDO=sudo
 fi
@@ -114,21 +156,32 @@ if ! $FSUDO test -f "$APP_DIR/.env"; then
 fi
 
 TMP_DIR=$($FSUDO mktemp -d)
-$FSUDO tar -xzf /tmp/movie-night-deploy.tgz -C "$TMP_DIR"
-rm -f /tmp/movie-night-deploy.tgz
+$FSUDO tar -xzf "$REMOTE_TGZ" -C "$TMP_DIR"
+rm -f -- "$REMOTE_TGZ"
+REMOTE_TGZ=
 $FSUDO cp -a "$APP_DIR/.env" "$TMP_DIR/.env"
-# Les secrets vivent dans le .env local : les valeurs recues en argument
+# Les secrets vivent dans le .env local : les valeurs recues sur stdin
 # remplacent les lignes distantes, une valeur vide conserve la ligne.
-for kv in "GEMINI_API_KEY=$2" "GOOGLE_API_KEY=$3" "ADMIN_PASSWORD_FR_KO=$4" "ADMIN_PASSWORD_FR_VI=$5"; do
-  [[ $kv == *= ]] && continue
-  $FSUDO sed -i "/^${kv%%=*}=/d" "$TMP_DIR/.env"
-  printf '%s\n' "$kv" | $FSUDO tee -a "$TMP_DIR/.env" >/dev/null
-done
+while IFS= read -r kv || [[ -n $kv ]]; do
+  [[ $kv == *=* ]] || continue
+  key=${kv%%=*}
+  val=${kv#*=}
+  case $key in
+    GEMINI_API_KEY|GOOGLE_API_KEY|ADMIN_PASSWORD_FR_KO|ADMIN_PASSWORD_FR_VI) ;;
+    *) continue ;;
+  esac
+  [[ -n $val ]] || continue
+  $FSUDO sed -i "/^${key}=/d" "$TMP_DIR/.env"
+  printf '%s=%s\n' "$key" "$val" | $FSUDO tee -a "$TMP_DIR/.env" >/dev/null
+done < "$SECRETS_FILE"
+rm -f -- "$SECRETS_FILE"
+SECRETS_FILE=
 $FSUDO chmod 600 "$TMP_DIR/.env"
 
 $FSUDO find "$APP_DIR" -mindepth 1 -maxdepth 1 ! -name '.env' -exec rm -rf {} +
 $FSUDO cp -a "$TMP_DIR"/. "$APP_DIR"/
 $FSUDO rm -rf "$TMP_DIR"
+TMP_DIR=
 
 cd "$APP_DIR"
 # Reglages reseau hote : BBR tient mieux les liens transcontinentaux et
@@ -145,7 +198,8 @@ if docker info >/dev/null 2>&1; then DSUDO=; else DSUDO=sudo; fi
 $DSUDO docker compose config --quiet
 $DSUDO docker compose up -d --build --wait --wait-timeout 300
 $DSUDO docker compose ps
-REMOTE
+REMOTE_BODY
+  } | ssh "${SSH_OPTS[@]}" "$host" "bash -s -- $remote_dir_q $remote_tgz_q"
 }
 
 if ((${#HOSTS[@]} == 1)); then

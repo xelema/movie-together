@@ -87,7 +87,12 @@ if [ ! -f "$DATA/settings.json" ] && [ -f "$lower/settings.json" ]; then
 fi
 
 umask 077
-cat > "$STATE/metadata.json" <<EOF
+tmp_meta=$(mktemp "$STATE/metadata.json.XXXXXX")
+tmp_env=$(mktemp "$STATE/preview.env.XXXXXX")
+trap 'rm -f -- "${tmp_meta:-}" "${tmp_env:-}"' EXIT
+
+chmod 600 "$tmp_meta"
+cat > "$tmp_meta" <<EOF
 {
   "pr": $PR,
   "image": "$IMAGE",
@@ -97,6 +102,8 @@ cat > "$STATE/metadata.json" <<EOF
   "updatedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF
+mv -f "$tmp_meta" "$STATE/metadata.json"
+chmod 600 "$STATE/metadata.json"
 
 # La definition du service est copiee chez l'hote : le dossier de travail du runner
 # est efface a chaque execution, pas l'etat de la stack.
@@ -115,7 +122,8 @@ export PREVIEW_ALIAS=pr-$PR-app
 export MIN_BUFFER_SECONDS=${MIN_BUFFER_SECONDS:-20}
 export LOW_BUFFER_SECONDS=${LOW_BUFFER_SECONDS:-5}
 
-cat > "$STATE/preview.env" <<EOF
+chmod 600 "$tmp_env"
+cat > "$tmp_env" <<EOF
 PREVIEW_IMAGE=$PREVIEW_IMAGE
 PREVIEW_DATA=$PREVIEW_DATA
 PREVIEW_ORIGIN=$PREVIEW_ORIGIN
@@ -124,6 +132,8 @@ PREVIEW_ALIAS=$PREVIEW_ALIAS
 MIN_BUFFER_SECONDS=$MIN_BUFFER_SECONDS
 LOW_BUFFER_SECONDS=$LOW_BUFFER_SECONDS
 EOF
+mv -f "$tmp_env" "$STATE/preview.env"
+chmod 600 "$STATE/preview.env"
 
 log "preview $PR : $IMAGE"
 docker compose \
