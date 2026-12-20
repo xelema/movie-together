@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { SyncPlayer } from '../public/sync-player.js';
+import { markWindowsOs } from '../public/color-renderer.js';
 
 // Le lecteur marque la scène quand le canvas WebGL du rendu couleur couvre la
 // vidéo native : la feuille de style y masque l'overlay anti-MPO de Firefox.
@@ -67,4 +68,37 @@ test('la feuille de style masque l’overlay sous le shader, dans la scène seul
   const stageAt = html.indexOf('class="video-stage"'), overlayAt = html.indexOf('id="gecko-overlay-fix"');
   assert.ok(stageAt > 0 && overlayAt > stageAt);
   assert.ok(!html.slice(stageAt, overlayAt).includes('</div>'), 'overlay dans .video-stage');
+});
+
+test('gecko anti-MPO overlay is scoped to Windows Firefox only', async () => {
+  const css = await readFile(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /@supports\s*\(-moz-appearance:\s*none\)\s*\{\s*html\[data-os="windows"\]\s+#gecko-overlay-fix\s*\{/);
+  const makeDoc = () => ({ documentElement: { dataset: {} } });
+  const winDoc = makeDoc();
+  assert.equal(markWindowsOs(winDoc, {
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefox/130.0',
+    platform: 'Win32',
+  }), true);
+  assert.equal(winDoc.documentElement.dataset.os, 'windows');
+  for (const nav of [
+    { userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:130.0) Gecko/130.0 Firefox/130.0', platform: 'Linux armv8l' },
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:130.0) Gecko/20100101 Firefox/130.0', platform: 'MacIntel' },
+    { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0', platform: 'Linux x86_64' },
+  ]) {
+    const doc = makeDoc();
+    doc.documentElement.dataset.os = 'windows';
+    assert.equal(markWindowsOs(doc, nav), false);
+    assert.equal(doc.documentElement.dataset.os, undefined);
+  }
+  assert.equal(markWindowsOs(undefined, undefined), false);
+});
+
+test('webcam overlay drops invisible backdrop-filter and voice mic contains layout', async () => {
+  const css = await readFile(new URL('../public/style.css', import.meta.url), 'utf8');
+  const webcamRule = css.match(/#webcam-overlay\{[^}]+\}/)?.[0] ?? '';
+  assert.ok(webcamRule.length > 0);
+  assert.doesNotMatch(webcamRule, /backdrop-filter/);
+  const micRule = css.match(/#voice-mic\{[^}]+\}/)?.[0] ?? '';
+  assert.ok(micRule.length > 0);
+  assert.match(micRule, /contain:layout style paint/);
 });
