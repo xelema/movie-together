@@ -191,6 +191,7 @@ export function attachTelemetry(player, video, roomId, options = {}) {
   // définitif quand la séance a disparu (404/410) ou est terminée.
   let retryMs = 0, retryTimer, halted = false;
   let lastPos, lastHidden, lastWakeLock, longtasks = 0, longtaskTotal = 0, tickCount = 0;
+  let lastOverlay, lastShaderState, lastOvl;
   // Profil « film » des MediaCapabilities : tant qu'il manque faute de rendition
   // connue, tick() le redemande — borné pour ne jamais boucler.
   let capsFilm = false, capsRetries = 0;
@@ -400,10 +401,24 @@ export function attachTelemetry(player, video, roomId, options = {}) {
     const raf = rafProbe.result;
     rafProbe.result = undefined;
     if (tickCount % RAF_EVERY === 2) sampleRaf();
-    // L'overlay Gecko n'existe que dans la page ; son affichage réel dépend du
-    // moteur (Firefox seulement) et du rendu couleur (masqué sous le shader).
+    // L'overlay Gecko ne change de visibilite que quand data-shader bascule
+    // sur .video-stage, inutile de relire getComputedStyle chaque seconde.
     const overlay = g(() => doc()?.getElementById?.('gecko-overlay-fix'));
-    const ovl = overlay ? g(() => env().getComputedStyle(overlay).display !== 'none') : undefined;
+    let ovl;
+    if (overlay) {
+      const stage = g(() => overlay.closest?.('.video-stage') ?? overlay.parentElement);
+      const shader = stage?.hasAttribute ? g(() => stage.hasAttribute('data-shader')) : undefined;
+      if (shader !== undefined && overlay === lastOverlay && shader === lastShaderState) {
+        ovl = lastOvl;
+      } else {
+        ovl = g(() => env().getComputedStyle(overlay).display !== 'none');
+        lastOverlay = overlay;
+        lastShaderState = shader;
+        lastOvl = ovl;
+      }
+    } else {
+      lastOverlay = undefined; lastShaderState = undefined; lastOvl = undefined;
+    }
     const wakeLock = g(() => player.wakeLock && !player.wakeLock.released);
     if (lastWakeLock !== undefined && wakeLock !== lastWakeLock) push('wakeLock', { on: !!wakeLock });
     lastWakeLock = wakeLock;
@@ -481,13 +496,25 @@ export function attachTelemetry(player, video, roomId, options = {}) {
       dpr: g(() => devicePixelRatio), conn: connection(),
     }), 1000);
   };
-  // Le zoom change le devicePixelRatio : un matchMedia à usage unique suit le
-  // seuil courant puis se ré-arme sur la nouvelle valeur.
+  // Le zoom change le devicePixelRatio : un matchMedia a usage unique suit le
+  // seuil courant puis se re-arme sur la nouvelle valeur jusqu'au dispose.
+  let stopDpr;
+  removers.push(() => { stopDpr?.(); stopDpr = undefined; });
   const watchDpr = () => {
+    stopDpr?.(); stopDpr = undefined;
+    if (disposed) return;
     const mq = g(() => matchMedia(`(resolution: ${devicePixelRatio}dppx)`));
     if (mq?.addEventListener) {
-      const once = () => { envProbe(); watchDpr(); };
-      try { mq.addEventListener('change', once, { once: true }); } catch {}
+      const once = () => {
+        stopDpr = undefined;
+        if (disposed) return;
+        envProbe();
+        watchDpr();
+      };
+      try {
+        mq.addEventListener('change', once, { once: true });
+        stopDpr = () => { try { mq.removeEventListener('change', once); } catch {} };
+      } catch {}
     }
   };
 

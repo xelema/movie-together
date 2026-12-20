@@ -542,3 +542,55 @@ test('sans aucun callback rVFC, fps est inconnu et non nul', async t => {
   assert.equal(typeof ticks[2].fps, 'number', 'dès le premier callback, le fps redevient mesuré');
   telemetry.dispose();
 });
+
+test('watchDpr removes its matchMedia listener on dispose and never re-arms', t => {
+  stubBrowser(t);
+  const queries = [];
+  globalThis.matchMedia = query => {
+    const entry = { query, matches: /srgb/.test(query), added: [], removed: [] };
+    entry.addEventListener = (type, fn) => entry.added.push([type, fn]);
+    entry.removeEventListener = (type, fn) => entry.removed.push([type, fn]);
+    queries.push(entry);
+    return entry;
+  };
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const { telemetry } = attach(t);
+  const dprQueries = () => queries.filter(item => item.query.startsWith('(resolution:'));
+  assert.equal(dprQueries().length, 1);
+  assert.equal(dprQueries()[0].added.length, 1);
+  // Triggering a DPR change re-arms once on the new ratio.
+  globalThis.devicePixelRatio = 1.5;
+  dprQueries()[0].added[0][1]();
+  assert.equal(dprQueries().length, 2);
+  const active = dprQueries()[1];
+  const [, activeHandler] = active.added[0];
+  telemetry.dispose();
+  assert.equal(active.removed.length, 1);
+  assert.equal(active.removed[0][1], activeHandler);
+  // Even if the stale handler fires after dispose, it does not re-arm.
+  activeHandler();
+  assert.equal(dprQueries().length, 2);
+});
+
+test('tick caches gecko-overlay-fix computed style until data-shader changes', async t => {
+  const { posts } = stubBrowser(t);
+  let shader = false, styleReads = 0;
+  const stage = { hasAttribute: name => name === 'data-shader' && shader };
+  const overlay = { closest: selector => selector === '.video-stage' ? stage : null };
+  globalThis.document.getElementById = id => id === 'gecko-overlay-fix' ? overlay : null;
+  globalThis.window.getComputedStyle = () => { styleReads++; return { display: shader ? 'none' : 'block' }; };
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const { telemetry } = attach(t);
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(1000);
+  assert.equal(styleReads, 1);
+  shader = true;
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(1000);
+  assert.equal(styleReads, 2);
+  t.mock.timers.tick(1000);
+  await settle();
+  const ticks = allEvents(posts).filter(event => event.type === 'tick');
+  assert.deepEqual(ticks.slice(0, 4).map(item => item.ovl), [true, true, false, false]);
+  telemetry.dispose();
+});

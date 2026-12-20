@@ -52,8 +52,8 @@ export class SyncPlayer {
     this.listen(video, 'loadeddata', () => { this.decoded = true; });
     this.listen(video, 'emptied', () => { this.decoded = false; });
     this.listen(video.textTracks, 'addtrack', event => {
-      const raise = () => this.positionSubtitles();
-      this.listen(event.track, 'cuechange', raise); raise();
+      this.listen(event.track, 'cuechange', () => this.onSubtitleCueChange(event.track));
+      this.positionSubtitles();
     });
     this.listen(video.textTracks, 'change', () => this.positionSubtitles());
     // Les transitions d'interface arrivent en rafale au play/pause : le mesurage
@@ -104,6 +104,14 @@ export class SyncPlayer {
     // once, and surface the reason now rather than waiting for a close event.
     this.listen(window, 'offline', () => { this.command('pause'); this.report(false);
       this.onStatus('Connexion perdue. Séance en pause. / 연결이 끊겨 일시정지되었습니다.'); });
+    this.listen(window, 'online', () => {
+      if (this.disposed || this.failure) return;
+      if (!this.ws || this.ws.readyState >= (WebSocket.CLOSING ?? 2)) {
+        this.retries = 0;
+        clearTimeout(this.retry); this.retry = null;
+        this.connect();
+      }
+    });
     // dynamic-range follows the screen the window sits on: dragging between
     // monitors re-runs the native-HDR vs shader decision.
     this.hdrScreen = matchMedia('(dynamic-range: high)');
@@ -168,6 +176,19 @@ export class SyncPlayer {
     if (addCue) track.addCue = cue => { this.stampSubtitleCue(cue); return addCue(cue); };
     for (const cue of track.cues ?? []) this.stampSubtitleCue(cue);
   }
+  // cuechange fires every few seconds during playback: keep it free of layout
+  // measurements, full cue-list loops and duplicate colorRenderer refreshes.
+  onSubtitleCueChange(changed) {
+    const text = ['subtitles', 'captions'].includes(changed?.kind);
+    if (text) this.adoptSubtitleTrack(changed);
+    const keep = this.subtitleChoice < 0 ? null : shownSubtitleTrack(Array.from(this.video.textTracks), this.subtitleChoice);
+    for (const track of this.video.textTracks) {
+      if (track !== keep && track.mode === 'showing' && ['subtitles', 'captions'].includes(track.kind)) track.mode = 'hidden';
+    }
+    if (keep) {
+      for (const cue of keep.activeCues ?? []) this.stampSubtitleCue(cue);
+    }
+  }
   positionSubtitles() {
     const container = this.video.closest('.plyr'), controls = container?.querySelector('.plyr__controls');
     // iOS native fullscreen paints through a system layer where the element box
@@ -175,15 +196,27 @@ export class SyncPlayer {
     const fullscreen = this.video.webkitDisplayingFullscreen === true;
     const rect = fullscreen ? { width: screen.width, height: screen.height } : this.video.getBoundingClientRect(), height = rect.height;
     const visible = !fullscreen && (!container?.classList.contains('plyr--hide-controls') || this.video.closest('#screen')?.classList.contains('settings-open'));
+    const controlsHeight = visible && height ? (controls?.getBoundingClientRect().height || 64) : 0;
     // object-fit: contain letterboxes inside the element; the glyph size follows
     // the painted picture, which a --subtitle-size custom property carries to
     // ::cue, the colour renderer's captions and the translated supertitle.
     const aspect = this.video.videoWidth / this.video.videoHeight || 16 / 9;
     const pictureHeight = Math.min(rect.height, rect.width / aspect);
-    if (pictureHeight > 0) this.video.closest('.video-stage')?.style.setProperty('--subtitle-size', `${subtitleFontSize(pictureHeight)}px`);
-    const line = visible && height ? Math.max(35, Math.min(84, 100 - ((controls?.getBoundingClientRect().height || 64) + 12) / height * 100)) : 84;
+    if (pictureHeight > 0) {
+      const stage = this.video.closest('.video-stage');
+      const size = `${subtitleFontSize(pictureHeight)}px`;
+      if (stage && size !== this.lastSubtitleSize) {
+        this.lastSubtitleSize = size;
+        stage.style.setProperty('--subtitle-size', size);
+      }
+    }
+    const previousLine = this.subtitleLine;
+    const line = visible && height ? Math.max(35, Math.min(84, 100 - (controlsHeight + 12) / height * 100)) : 84;
     this.subtitleLine = line;
+    const lineChanged = previousLine !== line;
     const keep = this.subtitleChoice < 0 ? null : shownSubtitleTrack(Array.from(this.video.textTracks), this.subtitleChoice);
+    const trackChanged = keep !== this.lastSubtitleTrack;
+    this.lastSubtitleTrack = keep;
     for (const track of this.video.textTracks) {
       const text = ['subtitles', 'captions'].includes(track.kind);
       // Chaque piste de texte est adoptée : une piste choisie plus tard a déjà ses
@@ -193,9 +226,10 @@ export class SyncPlayer {
       if (track !== keep) continue;
       reviveSubtitleCues(track, this.video.currentTime);
       // The line moved with the controls, a resize or fullscreen: the whole list
-      // follows, active cues included. Le pas reste en lecture seule tant que la
-      // géométrie tient (le diff par cue évite toute écriture inutile).
-      for (const cue of track.cues ?? []) this.stampSubtitleCue(cue);
+      // follows, active cues included.
+      if (lineChanged || trackChanged) {
+        for (const cue of track.cues ?? []) this.stampSubtitleCue(cue);
+      }
     }
     this.colorRenderer?.updateCaptions();
   }
@@ -213,12 +247,14 @@ export class SyncPlayer {
   ping() { this.send({ type: 'ping', sentAt: performance.now() }); }
   connect() {
     if (this.disposed) return;
+    clearTimeout(this.retry); this.retry = null;
     const connectAt = performance.now();
     this.emit('ws', { ev: 'connect', to: 0, retries: this.retries || undefined });
     this.drainedAt = performance.now();
-    this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?room=${this.roomId}`);
+    const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?room=${this.roomId}`);
     let opened = false;
-    this.ws.onopen = () => {
+    ws.onopen = () => {
+      if (this.disposed || this.ws !== ws) return;
       this.emit('ws', { ev: 'open', to: 1, ms: Math.round(performance.now() - connectAt), retries: this.retries || undefined });
       this.retries = 0; opened = true;
       if (this.name) this.send({ type: 'identify', name: this.name });
@@ -226,8 +262,8 @@ export class SyncPlayer {
       this.ping();
       this.initialPings = setInterval(() => { this.ping(); if (this.clock.ready) clearInterval(this.initialPings); }, 200);
     };
-    this.ws.onmessage = event => {
-      if (this.disposed) return;
+    ws.onmessage = event => {
+      if (this.disposed || this.ws !== ws) return;
       const message = JSON.parse(event.data);
       this.lastMessage = performance.now();
       if (message.type === 'pong') this.clock.sample(message.sentAt, performance.now(), message.serverNow);
@@ -250,7 +286,7 @@ export class SyncPlayer {
         if (message.sync) this.applySync(message.sync);
         // A paused room does not need to hold the screen awake.
         if (this.activated && message.state.phase !== 'paused') this.acquireWakeLock(); else this.releaseWakeLock();
-        if (message.movie?.id !== this.movie?.id || message.movie?.generation !== this.movie?.generation) this.load(message.movie);
+        if (message.movie !== undefined && (message.movie?.id !== this.movie?.id || message.movie?.generation !== this.movie?.generation)) this.load(message.movie);
         if (this.lastEpoch !== this.state.epoch) { clearTimeout(this.startTimer); this.startTimer = null; this.scheduled = null; this.lastEpoch = this.state.epoch; }
         this.reconcile();
         // A gesture that went on while its first seek was in flight sends where it settled.
@@ -259,8 +295,8 @@ export class SyncPlayer {
         this.onState(message, this);
       }
     };
-    this.ws.onclose = event => {
-      if (this.disposed) return;
+    ws.onclose = event => {
+      if (this.disposed || this.ws !== ws) return;
       this.emit('ws', { ev: 'close', to: 3, code: event.code, reason: event.reason || undefined,
         retries: this.retries || undefined, ms: Math.round(performance.now() - connectAt) });
       this.onVoice?.(null);
@@ -280,13 +316,14 @@ export class SyncPlayer {
       this.failedOpens = opened || full ? 0 : (this.failedOpens ?? 0) + 1;
       if (this.failedOpens < 2) { retry(); return; }
       fetch(`/api/rooms/${this.roomId}`).then(response => [401, 404].includes(response.status), () => false).then(gone => {
-        if (this.disposed) return;
+        if (this.disposed || this.ws !== ws) return;
         if (!gone) { retry(); return; }
         this.failure = 'Room fermée ou session expirée.';
         this.onStatus(this.failure);
       });
     };
-    this.ws.onerror = () => {
+    ws.onerror = () => {
+      if (this.disposed || this.ws !== ws) return;
       this.emit('ws', { ev: 'error', to: this.ws?.readyState, ms: Math.round(performance.now() - connectAt) });
       this.onStatus('Connexion à la room impossible. Vérifier l’invitation.');
     };
@@ -351,7 +388,7 @@ export class SyncPlayer {
     if (!sameMovie) { this.audioChoice = 0; this.subtitleChoice = -1; }
     clearTimeout(this.startTimer); this.scheduled = null;
     this.pauseLocal(); this.colorRenderer?.dispose(); this.colorRenderer = null; this.markShader(); this.backend?.destroy(); this.backend = null;
-    this.loadToken = (this.loadToken || 0) + 1; this.activating = false; this.recovering = false;
+    this.loadToken = (this.loadToken || 0) + 1; this.activating = false; this.recovering = false; this.lastSubtitleTrack = null;
     this.movie = movie; this.failure = null; this.activated = activated; this.autoActivationTried = false; this.activationBlocked = false; this.emitFlags(); this.onActivation(activated);
     // video.load() drops media events still queued on the element, so pauses
     // counted but never delivered must not outlive the reload.
@@ -589,7 +626,7 @@ export class SyncPlayer {
     this.disposed = true; if (this.subtitleFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.subtitleFrame);
     clearInterval(this.interval); clearInterval(this.pinger); clearInterval(this.initialPings); clearInterval(this.clocker);
     clearTimeout(this.startTimer); clearTimeout(this.retry); clearTimeout(this.seekTimer); this.subtitleObserver?.disconnect(); this.listeners.forEach(remove => remove());
-    this.ws?.close(1000); this.pauseLocal(); this.colorRenderer?.dispose(); this.colorRenderer = null; this.markShader(); this.backend?.destroy(); this.video.removeAttribute('src'); this.video.load(); this.pendingPauses = 0; this.pendingPlays = 0;
+    this.ws?.close(1000); this.pauseLocal(); this.colorRenderer?.dispose(); this.colorRenderer = null; this.markShader(); this.backend?.destroy(); this.lastSubtitleTrack = null; this.video.removeAttribute('src'); this.video.load(); this.pendingPauses = 0; this.pendingPlays = 0;
     this.releaseWakeLock();
   }
 }

@@ -133,6 +133,23 @@ test('readiness blockers name each failing gate', () => {
     ['failure', 'renderer', 'recovering']);
 });
 
+test('readyBlockers grants a 700 ms start grace window for decoder warm-up', () => {
+  const base = {
+    state: { phase: 'playing', startsAt: 1000 }, failure: null, rendererReady: true,
+    recovering: false, activated: true, clockReady: true, hidden: false, online: true,
+    silent: false, seeking: false, readyState: 4, paused: true,
+    position: 10, target: 10, serverNow: 1250,
+  };
+  assert.deepEqual(readyBlockers(base), []);
+  assert.equal(memberReady(base), true);
+  assert.deepEqual(readyBlockers({ ...base, serverNow: 1700 }), []);
+  assert.equal(memberReady({ ...base, serverNow: 1700 }), true);
+  assert.deepEqual(readyBlockers({ ...base, serverNow: 1701 }), ['drift']);
+  assert.equal(memberReady({ ...base, serverNow: 1701 }), false);
+  assert.deepEqual(readyBlockers({ ...base, paused: false, position: 13, serverNow: 1700 }), []);
+  assert.deepEqual(readyBlockers({ ...base, paused: false, position: 13, serverNow: 1701 }), ['drift']);
+});
+
 test('buffer measurement never counts ranges beyond a gap', () => {
   const video = { currentTime: 2, buffered: { length: 2, start: i => [0, 20][i], end: i => [4, 60][i] } };
   assert.equal(bufferEnd(video), 4);

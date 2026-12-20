@@ -26,7 +26,10 @@ const setup = ({ budget = 100 * MB, ahead = 300, parallel = 2, size = MB } = {})
 
 test('reserveBudget scales with device memory and stays off on tiny devices', () => {
   assert.equal(reserveBudget(undefined), 384 * MB);
+  assert.equal(reserveBudget(undefined, false), 384 * MB);
+  assert.equal(reserveBudget(undefined, true), 128 * MB);
   assert.equal(reserveBudget(8), 768 * MB);
+  assert.equal(reserveBudget(8, true), 768 * MB);
   assert.equal(reserveBudget(4), 384 * MB);
   assert.equal(reserveBudget(2), 96 * MB);
   assert.equal(reserveBudget(1), 0);
@@ -106,6 +109,26 @@ test('a failed fetch is dropped and the reserve waits before trying again', asyn
   assert.deepEqual([...pending.keys()], ['main0_1']);
 });
 
+test('a failed fetch schedules an automatic retry timer and destroy clears it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { reserve, lists, pending } = setup({ parallel: 1 });
+  reserve.take(lists.main[0]); reserve.refill();
+  pending.get('main0_1').reject(new Error('HTTP 503')); pending.delete('main0_1');
+  await tick();
+  assert.equal(pending.size, 0);
+  t.mock.timers.tick(4999);
+  assert.equal(pending.size, 0);
+  // Without any new hls.js request (e.g. paused/buffering), the timer wakes refill.
+  t.mock.timers.tick(1);
+  assert.deepEqual([...pending.keys()], ['main0_1']);
+  // Destroying while the retry timer is armed cancels any future refill.
+  pending.get('main0_1').reject(new Error('HTTP 503')); pending.delete('main0_1');
+  await tick();
+  reserve.destroy();
+  t.mock.timers.tick(10_000);
+  assert.equal(pending.size, 0);
+});
+
 test('init segments, subtitles and audio track switches stay out of the reserve', async () => {
   const { reserve, lists, pending, finish } = setup({ parallel: 1 });
   assert.equal(reserve.take({ sn: 'initSegment', type: 'main', level: 0, url: 'init' }), null);
@@ -160,11 +183,49 @@ test('the loader falls back to the network when a pending fragment fails, and ho
   const aborted = new Loader();
   let onAbort = 0, onSuccess = 0;
   aborted.load({ frag: lists.main[2], url: 'main0_2', rangeStart: 0, rangeEnd: 0 }, {}, { onAbort: () => onAbort++, onSuccess: () => onSuccess++ });
+  assert.equal(pending.has('main0_2'), true);
   aborted.abort();
-  pending.get('main0_2').resolve();
+  assert.equal(pending.has('main0_2'), false);
   await tick();
   assert.equal(onAbort, 1);
   assert.equal(onSuccess, 0);
+  assert.equal(aborted.calls.length, 0);
+});
+
+test('loader abort and destroy cancel pending fetch and timeout, and reuse resets aborted', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { reserve, lists, pending, finish } = setup({ parallel: 2 });
+  const Loader = reserveLoader(StockLoader, reserve);
+  reserve.take(lists.main[0]); reserve.refill();
+  const loader = new Loader();
+  let aborts = 0, successes = 0;
+  loader.load({ frag: lists.main[1], url: 'main0_1', rangeStart: 0, rangeEnd: 0 },
+    { loadPolicy: { maxLoadTimeMs: 50 } }, { onAbort: () => aborts++, onSuccess: () => successes++ });
+  assert.equal(pending.has('main0_1'), true);
+  loader.abort();
+  assert.equal(pending.has('main0_1'), false);
+  t.mock.timers.tick(100);
+  await tick();
+  assert.equal(aborts, 1);
+  assert.equal(loader.calls.length, 0);
+  // Reusing the same loader clears stats.aborted and delivers the next ready fragment.
+  await finish('main0_2');
+  loader.load({ frag: lists.main[2], url: 'main0_2', rangeStart: 0, rangeEnd: 0 },
+    {}, { onSuccess: () => successes++ });
+  await tick();
+  assert.equal(loader.stats.aborted, false);
+  assert.equal(successes, 1);
+  // destroy() also cancels an in-flight taken fragment and its load timeout.
+  const destroyed = new Loader();
+  assert.equal(pending.has('main0_3'), true);
+  destroyed.load({ frag: lists.main[3], url: 'main0_3', rangeStart: 0, rangeEnd: 0 },
+    { loadPolicy: { maxLoadTimeMs: 50 } }, { onSuccess: () => successes++ });
+  destroyed.destroy();
+  assert.equal(pending.has('main0_3'), false);
+  t.mock.timers.tick(100);
+  await tick();
+  assert.equal(destroyed.calls.length, 0);
+  assert.equal(successes, 1);
 });
 
 test('a pending fragment that outlasts hls.js load timeout goes back to the network', async () => {

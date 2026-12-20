@@ -447,17 +447,32 @@ async function refresh() {
   $('bandwidth-row').hidden = !session.admin;
   refreshBandwidth();
   if (!session.admin) { prepareDialog.open && prepareDialog.close(); return; }
-  movies = await api('/api/movies');
-  // L'assistant suit le film frais : la sélection vit dans le brouillon,
-  // mais la liste des fichiers ajoutés vient du serveur. Le film qui
-  // disparaît ou quitte l'état "à préparer" ferme la boîte.
-  if (prepareDialog.open) {
-    const current = movies.find(item => item.id === prepareId);
-    if (current && ['uploaded', 'failed'].includes(current.status) && current.probe?.compatible) renderPrepare();
-    else { const stale = prepareId; prepareDialog.close(); prepareDrafts.delete(stale); }
+  const syncPrepareAndSelect = () => {
+    // L'assistant suit le film frais : la sélection vit dans le brouillon,
+    // mais la liste des fichiers ajoutés vient du serveur. Le film qui
+    // disparaît ou quitte l'état "à préparer" ferme la boîte.
+    if (prepareDialog.open) {
+      const current = movies.find(item => item.id === prepareId);
+      if (current && ['uploaded', 'failed'].includes(current.status) && current.probe?.compatible) renderPrepare();
+      else { const stale = prepareId; prepareDialog.close(); prepareDrafts.delete(stale); }
+    }
+    selectOptions($('room-movie'), movies.filter(movie => movie.status === 'ready').map(movie => [movie.id, movie.title]));
+  };
+  if (player || !adminPage) {
+    movies = await api('/api/movies');
+    syncPrepareAndSelect();
+    return;
   }
-  selectOptions($('room-movie'), movies.filter(movie => movie.status === 'ready').map(movie => [movie.id, movie.title]));
-  if (player || !adminPage) return;
+  const [freshMovies, rooms, settings, storage, uploads] = await Promise.all([
+    api('/api/movies'),
+    api('/api/rooms'),
+    api('/api/settings'),
+    api('/api/storage').catch(() => diskInfo),
+    api('/api/uploads'),
+  ]);
+  movies = freshMovies;
+  diskInfo = storage;
+  syncPrepareAndSelect();
   const lang = language();
   const signature = movie => JSON.stringify([lang, movie.status, movie.progress, movie.title, movie.error,
     movie.probe, movie.trackNames, movie.externalTracks, movie.subtitles]);
@@ -474,10 +489,9 @@ async function refresh() {
   $('movies-ready').replaceChildren(...ready.map(render));
   for (const id of [...movieCards.keys()]) if (!movies.some(movie => movie.id === id)) { movieCards.delete(id); openPanels.delete(id); closedPanels.delete(id); prepareDrafts.delete(id); }
   $('pending-heading').hidden = !pending.length; $('ready-heading').hidden = !ready.length; $('library-empty').hidden = !!movies.length;
-  const rooms = await api('/api/rooms');
   $('rooms-empty').hidden = !!rooms.length;
   $('rooms-count').textContent = rooms.length || ''; $('films-count').textContent = movies.length || '';
-  renderSettings(await api('/api/settings'));
+  renderSettings(settings);
   $('rooms').replaceChildren(...rooms.map(room => {
     const card = el('div', undefined, 'card');
     card.append(el('p', `${movies.find(movie => movie.id === room.movieId)?.title ?? ''} · ${room.participants} ${t('personne(s)', '명')} · ${t('jusqu’à', '까지')} ${new Date(room.expires).toTimeString().slice(0, 5)}`), el('code', room.code),
@@ -485,9 +499,7 @@ async function refresh() {
       button(t('Fermer la séance', '시청방 닫기'), async () => { await api(`/api/rooms/${room.id}`, { method: 'DELETE' }); await refresh(); }, 'danger'));
     return card;
   }));
-  diskInfo = await api('/api/storage').catch(() => diskInfo);
   renderDisk();
-  const uploads = await api('/api/uploads');
   $('pending-uploads').replaceChildren(...uploads.map(upload => {
     const card = el('div', undefined, 'card'); card.append(el('p', `${upload.name} · ${Math.round(upload.offset / upload.size * 100)} %`), el('p', t('Choisissez à nouveau le même fichier pour reprendre.', '같은 파일을 선택하면 이어서 업로드합니다.')),
       button(t('Supprimer cet envoi', '업로드 삭제'), async () => { await api(`/api/uploads/${upload.id}`, { method: 'DELETE' }); await refresh(); }, 'danger')); return card;
@@ -829,7 +841,9 @@ async function enterRoom(id, name, context = {}) {
       updateFilmMeta();
     },
     onState: (message, controller) => {
-      roomMessage = message; updatePlayback(controller);
+      const movie = message.movie !== undefined ? message.movie : controller.movie;
+      roomMessage = message.movie !== undefined ? message : { ...message, movie };
+      updatePlayback(controller);
       const voice = message.voice;
       $('voice-mic').hidden = !voice?.enabled;
       if (voice) {
@@ -838,11 +852,12 @@ async function enterRoom(id, name, context = {}) {
       }
       $('webcam-toggle').hidden = !message.webcam?.enabled;
       webcam?.announce();
-      const key = JSON.stringify([message.movie?.id, message.movie?.title, message.code, controller.memberId,
-        language(), message.members.map(({ id, name, waiting, reason, blockers, failure, buffered }) => [id, name, waiting, reason, blockers, failure, Math.round(buffered ?? 0)])]);
+      const key = JSON.stringify([movie?.id, movie?.title, message.code, controller.memberId,
+        language(), message.members.map(({ id, name, waiting, reason, blockers, failure, buffered }) =>
+          [id, name, waiting, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
       if (controller.roomUIKey === key) return;
       controller.roomUIKey = key;
-      $('movie-title').textContent = message.movie?.title ?? ''; $('room-movie').value = message.movie?.id ?? '';
+      $('movie-title').textContent = movie?.title ?? ''; $('room-movie').value = movie?.id ?? '';
       if (message.code) $('room-code').textContent = message.code;
       updateFilmMeta();
       const ready = message.members.filter(member => !member.waiting).length, total = message.members.length;
@@ -1109,6 +1124,7 @@ async function openTiming(movie, track) {
   $('timing-context').textContent = `${movie.title} · ${track.label} · ${track.language}`;
   timingPlayLabel();
   $('timing-offset').value = '0'; $('timing-propagate').checked = false;
+  $('timing-auto').disabled = false;
   $('timing-seek').value = '0'; $('timing-time').textContent = formatTimestamp(0);
   $('timing-playhead').style.left = '0%'; $('timing-overlay').textContent = '';
   timingVideo.removeAttribute('src'); timingVideo.load();
@@ -1126,6 +1142,27 @@ async function openTiming(movie, track) {
 }
 // Blocs et lignes persistent pendant l'édition : les répliques ne s'ajoutent
 // ni ne se suppriment ici, et un bloc gardé garde sa capture de pointeur.
+function selectTimingCue(index) {
+  if (!timing) return;
+  const previous = timing.selected;
+  if (previous >= 0 && previous !== index) {
+    if (timingBlocks[previous]) timingBlocks[previous].dataset.selected = 'false';
+    if (timingRows[previous]) timingRows[previous].dataset.selected = 'false';
+  }
+  timing.selected = index;
+  if (index >= 0) {
+    if (timingBlocks[index]) timingBlocks[index].dataset.selected = 'true';
+    if (timingRows[index]) timingRows[index].dataset.selected = 'true';
+    timingVideo.currentTime = timing.cues[index].start;
+  }
+  const cue = timing.cues[index];
+  $('timing-edit').hidden = !cue;
+  if (cue) {
+    if (document.activeElement !== $('timing-edit-start')) $('timing-edit-start').value = cue.start.toFixed(3);
+    if (document.activeElement !== $('timing-edit-end')) $('timing-edit-end').value = cue.end.toFixed(3);
+  }
+  timingOverlayText();
+}
 function buildTiming() {
   timingBlocks = timing.cues.map(() => {
     const block = el('button', undefined, 'timing-cue'); block.type = 'button';
@@ -1135,24 +1172,25 @@ function buildTiming() {
   timingRows = timing.cues.map((cue, index) => {
     const row = el('li');
     row.append(el('span', '', 'timing-range'), el('span', cue.text.replaceAll('\n', ' ⏎ '), 'cue-text'));
-    row.addEventListener('click', () => {
-      timing.selected = index; timingVideo.currentTime = timing.cues[index].start; renderTiming();
-    });
+    row.addEventListener('click', () => selectTimingCue(index));
     return row;
   });
   $('timing-cues').replaceChildren(...timingRows);
 }
-function renderTiming() {
+function renderTiming(from = 0, to = timing.cues.length, { origin = true } = {}) {
   const span = timing.duration || 1;
-  for (const [index, cue] of timing.cues.entries()) {
+  const end = Math.min(to, timing.cues.length);
+  for (let index = Math.max(0, from); index < end; index++) {
+    const cue = timing.cues[index];
+    const range = `${formatTimestamp(cue.start)} → ${formatTimestamp(cue.end)}`;
     const block = timingBlocks[index];
     block.style.left = `${Math.min(100, cue.start / span * 100)}%`;
     block.style.width = `${Math.max(0.4, (cue.end - cue.start) / span * 100)}%`;
     block.dataset.selected = String(index === timing.selected);
-    block.title = `${formatTimestamp(cue.start)} → ${formatTimestamp(cue.end)}`;
+    block.title = range;
     const row = timingRows[index];
     row.dataset.selected = String(index === timing.selected);
-    row.firstChild.textContent = `${formatTimestamp(cue.start)} → ${formatTimestamp(cue.end)}`;
+    row.firstChild.textContent = range;
   }
   const cue = timing.cues[timing.selected];
   $('timing-edit').hidden = !cue;
@@ -1161,7 +1199,7 @@ function renderTiming() {
     if (document.activeElement !== $('timing-edit-end')) $('timing-edit-end').value = cue.end.toFixed(3);
   }
   timingOverlayText();
-  renderTimingOrigin();
+  if (origin) renderTimingOrigin();
 }
 // Le décalage courant par rapport à la copie d'origine figée à l'import : il
 // se recalcule à chaque rendu, donc il décrit le brouillon affiché (recalage
@@ -1184,12 +1222,20 @@ function renderTimingOrigin() {
 function timingOverlayText() {
   if (!timing) return;
   const active = cueIndexAt(timing.cues, timingVideo.currentTime);
-  $('timing-overlay').textContent = active >= 0 ? timing.cues[active].text : '';
+  const text = active >= 0 ? timing.cues[active].text : '';
+  if ($('timing-overlay').textContent !== text) $('timing-overlay').textContent = text;
   if (active !== timing.active) {
+    const previous = timing.active;
+    if (previous >= 0) {
+      if (timingBlocks[previous]) timingBlocks[previous].dataset.active = 'false';
+      if (timingRows[previous]) timingRows[previous].dataset.active = 'false';
+    }
     timing.active = active;
-    timingBlocks.forEach((node, index) => node.dataset.active = String(index === active));
-    timingRows.forEach((node, index) => node.dataset.active = String(index === active));
-    if (active >= 0) timingRows[active]?.scrollIntoView({ block: 'nearest' });
+    if (active >= 0) {
+      if (timingBlocks[active]) timingBlocks[active].dataset.active = 'true';
+      if (timingRows[active]) timingRows[active].dataset.active = 'true';
+      timingRows[active]?.scrollIntoView({ block: 'nearest' });
+    }
   }
 }
 // La taille de la réplique affichée suit la hauteur réellement peinte, comme
@@ -1203,6 +1249,20 @@ const timingLayout = () => {
 // Clic sur la piste = seek ; clic sur une réplique = sélection + seek à son
 // début ; glisser la décale d'un bloc (snap 10 ms), ainsi que les suivantes
 // quand la propagation est cochée.
+const applyTimingDrag = () => {
+  if (!timingDrag || !timing) return;
+  timingDrag.frame = 0;
+  const delta = timingDrag.width > 0
+    ? Math.round((timingDrag.clientX - timingDrag.x) / timingDrag.width * timing.duration * 100) / 100
+    : 0;
+  if (!timingDrag.moved && !delta) return;
+  if (timingDrag.moved && delta === timingDrag.lastDelta) return;
+  timingDrag.moved = true;
+  timingDrag.lastDelta = delta;
+  const to = $('timing-propagate').checked ? timing.cues.length : timingDrag.index + 1;
+  timing.cues = shiftCues(timingDrag.cues, delta, timingDrag.index, to);
+  renderTiming(timingDrag.index, to, { origin: false });
+};
 $('timing-track').addEventListener('pointerdown', event => {
   if (!timing) return;
   const box = $('timing-track').getBoundingClientRect();
@@ -1211,26 +1271,28 @@ $('timing-track').addEventListener('pointerdown', event => {
     timingVideo.currentTime = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) * timing.duration;
     return;
   }
-  timingDrag = { index, x: event.clientX, moved: false, cues: timing.cues };
+  timingDrag = { index, x: event.clientX, clientX: event.clientX, width: box.width, moved: false, lastDelta: 0, frame: 0, cues: timing.cues };
   event.target.setPointerCapture(event.pointerId);
 });
 $('timing-track').addEventListener('pointermove', event => {
   if (!timingDrag || !timing) return;
-  const box = $('timing-track').getBoundingClientRect();
-  const delta = Math.round((event.clientX - timingDrag.x) / box.width * timing.duration * 100) / 100;
-  if (!timingDrag.moved && !delta) return;
-  timingDrag.moved = true;
-  const to = $('timing-propagate').checked ? timing.cues.length : timingDrag.index + 1;
-  timing.cues = shiftCues(timingDrag.cues, delta, timingDrag.index, to);
-  renderTiming();
+  timingDrag.clientX = event.clientX;
+  if (!timingDrag.frame) timingDrag.frame = requestAnimationFrame(applyTimingDrag);
 });
 $('timing-track').addEventListener('pointerup', () => {
   if (!timingDrag) return;
+  if (timingDrag.frame) { cancelAnimationFrame(timingDrag.frame); applyTimingDrag(); }
   const { index, moved } = timingDrag; timingDrag = null;
-  if (!moved && timing) { timing.selected = index; timingVideo.currentTime = timing.cues[index].start; }
-  if (timing) renderTiming();
+  if (!timing) return;
+  if (!moved) selectTimingCue(index);
+  else renderTimingOrigin();
 });
-$('timing-track').addEventListener('pointercancel', () => { timingDrag = null; });
+$('timing-track').addEventListener('pointercancel', () => {
+  if (!timingDrag) return;
+  if (timingDrag.frame) cancelAnimationFrame(timingDrag.frame);
+  const { moved } = timingDrag; timingDrag = null;
+  if (timing && moved) renderTimingOrigin();
+});
 // Déclaration de fonction (hissée) : translate() l'appelle et s'exécute plus haut
 // dans le module que cet éditeur.
 function timingPlayLabel() {
@@ -1275,7 +1337,7 @@ const timingCommit = () => {
   if (!cue) return;
   const start = Number($('timing-edit-start').value), end = Number($('timing-edit-end').value);
   if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start) { cue.start = start; cue.end = end; }
-  renderTiming();
+  renderTiming(timing.selected, timing.selected + 1);
 };
 $('timing-edit-start').addEventListener('change', timingCommit);
 $('timing-edit-end').addEventListener('change', timingCommit);
@@ -1293,7 +1355,7 @@ const applyOffset = ms => {
   if (!timing || !Number.isFinite(ms) || !ms) return;
   const from = $('timing-propagate').checked && timing.selected >= 0 ? timing.selected : 0;
   timing.cues = shiftCues(timing.cues, ms / 1000, from);
-  renderTiming();
+  renderTiming(from);
 };
 for (const [id, ms] of [['timing-offset-minus-1s', -1000], ['timing-offset-minus-100ms', -100],
   ['timing-offset-plus-100ms', 100], ['timing-offset-plus-1s', 1000]]) {
@@ -1306,16 +1368,19 @@ $('timing-offset').addEventListener('change', () => applyOffset(Number($('timing
 // sondage s'arrête avec la boîte : `timing` repasse à null à la fermeture.
 $('timing-auto').addEventListener('click', handle(async () => {
   if (!timing) return;
-  const url = `/api/movies/${timing.movie.id}/subtitles/${timing.track.id}/auto-timing`;
+  const current = timing;
+  const url = `/api/movies/${current.movie.id}/subtitles/${current.track.id}/auto-timing`;
   $('timing-auto').disabled = true;
   try {
     await api(url, { method: 'POST', body: {} });
+    if (timing !== current) return;
     notice(t('Analyse de la bande son…', '음성 분석 중…', 'Đang phân tích âm thanh…'));
     const deadline = Date.now() + 300_000;
-    while (timing && Date.now() < deadline) {
+    while (timing === current && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 2000));
-      if (!timing) return;
+      if (timing !== current) return;
       const state = await api(url);
+      if (timing !== current) return;
       if (state.state === 'running') continue;
       if (state.state === 'error') throw new Error(state.error);
       const result = state.result;
@@ -1337,8 +1402,11 @@ $('timing-auto').addEventListener('click', handle(async () => {
       notice(`${t('Décalage trouvé', '오프셋 발견', 'Đã tìm thấy độ lệch')} : ${result.offset > 0 ? '+' : ''}${result.offset.toFixed(2)} s · ${confidence}`);
       return;
     }
-    if (timing) notice(t('Analyse trop longue : réessayez.', '분석이 너무 오래 걸립니다. 다시 시도하세요.', 'Phân tích quá lâu, hãy thử lại.'));
-  } finally { $('timing-auto').disabled = false; }
+    if (timing === current) notice(t('Analyse trop longue : réessayez.', '분석이 너무 오래 걸립니다. 다시 시도하세요.', 'Phân tích quá lâu, hãy thử lại.'));
+  } catch (error) {
+    if (timing !== current) return;
+    throw error;
+  } finally { if (timing === current) $('timing-auto').disabled = false; }
 }));
 // La réinitialisation réécrit le .vtt servi côté serveur : le brouillon est
 // remplacé par les répliques relues, pas par une copie de l'affichage.
@@ -1361,7 +1429,9 @@ $('timing-save').addEventListener('click', handle(async () => {
   notice(t('Timing enregistré.', '싱크를 저장했습니다.', 'Đã lưu timing.'));
 }));
 timingDialog.addEventListener('close', () => {
+  if (timingDrag?.frame) cancelAnimationFrame(timingDrag.frame);
   timing?.hls?.destroy(); timing = null; timingDrag = null;
+  $('timing-auto').disabled = false;
   timingVideo.pause(); timingVideo.removeAttribute('src'); timingVideo.load();
   $('timing-overlay').textContent = '';
 });
