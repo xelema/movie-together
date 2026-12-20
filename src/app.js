@@ -2,7 +2,8 @@ import express from 'express';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import { createServer } from 'node:http';
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
 import { mkdir, readFile, writeFile, stat, statfs, rename, unlink, rm, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,10 +61,12 @@ const publicMovie = movie => ({ id: movie.id, title: movie.title, status: movie.
 const ACCOUNT_LANGUAGES = { 'fr-ko': ['fr', 'ko'], 'fr-vi': ['fr', 'vi'] };
 // Débit de télémétrie par session, fixé en dur comme les autres bornes de
 // protocole (docs/telemetry.md).
+const scryptAsync = promisify(scrypt);
+const MAX_SESSIONS = 2000;
 const TELEMETRY_WINDOW_MS = 60_000, TELEMETRY_REQUESTS = 60, TELEMETRY_BYTES = 8 * 1024 ** 2;
 export function createApplication({ dataDir = path.join(ROOT, 'data'), password, passwords,
   origin = 'http://localhost:3000', secure = false, trustProxy = false, env = process.env,
-  voiceService = null, voiceTiming } = {}) {
+  voiceService = null, voiceTiming, maxSessions = MAX_SESSIONS } = {}) {
   const accounts = passwords ?? { 'fr-ko': password };
   const salt = randomBytes(32), hashes = {};
   for (const role of Object.keys(ACCOUNT_LANGUAGES)) {
@@ -81,14 +84,16 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
   app.disable('x-powered-by');
   if (trustProxy) app.set('trust proxy', 1);
   app.use(helmet({ contentSecurityPolicy: { directives: {
-    defaultSrc: ["'self'"], scriptSrc: ["'self'"], styleSrc: ["'self'"],
+    defaultSrc: ["'self'"], scriptSrc: ["'self'"], styleSrc: ["'self'"], fontSrc: ["'self'"],
     mediaSrc: ["'self'", 'blob:', 'mediastream:'], workerSrc: ["'self'", 'blob:'],
     connectSrc: ["'self'", 'stun:'], upgradeInsecureRequests: secure ? [] : null,
   } }, strictTransportSecurity: secure ? undefined : false }));
   const sessionFor = request => {
     const token = request.headers.cookie?.split(';').map(value => value.trim()).find(value => value.startsWith('sid='))?.slice(4);
     const session = sessions.get(token);
-    return session?.expires > Date.now() ? session : null;
+    if (!session) return null;
+    if (session.expires <= Date.now()) { sessions.delete(token); return null; }
+    return session;
   };
   const isAllowedOrigin = (headerOrigin, request) => {
     if (headerOrigin === origin) return true;
@@ -125,7 +130,12 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
     ? next() : jsonSmall(req, res, next));
   const admin = (req, res, next) => req.session?.admin ? next() : next(fail(401, 'Connexion administrateur requise.'));
   const authenticated = (req, res, next) => req.session ? next() : next(fail(401, 'Rejoindre une room ou se connecter.'));
-  const access = (req, room) => room && (req.session?.admin || req.session?.rooms.has(room.id));
+  const adminInScope = (session, room) => {
+    if (!session?.admin || !room) return false;
+    const scope = session.adminLanguages ?? ['fr', 'ko'];
+    return (room.languages ?? ['fr', 'ko']).every(code => scope.includes(code));
+  };
+  const access = (req, room) => !!room && (adminInScope(req.session, room) || !!req.session?.rooms?.has(room.id));
   const getMovie = id => {
     const movie = store.movies.get(id);
     if (!movie) throw fail(404, 'Film introuvable.');
@@ -147,7 +157,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
     hub.tune({ minBuffer: settings.get('minBuffer'), lowBuffer: settings.get('lowBuffer') });
   };
   const hub = createRoomHub({ origin, settings, sessionFor,
-    sessionActive: session => session.expires > Date.now() && [...sessions.values()].includes(session),
+    sessionActive: session => !!session && session.expires > Date.now() && sessions.get(session.token) === session,
     canAccess: (session, room) => access({ session }, room),
     movieFor: id => publicMovie(getMovie(id)),
     moviePlayable: id => jobs.playable(store.movies.get(id)), voiceService, voiceTiming, journal });
@@ -166,8 +176,25 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
       if (saved?.probe && movie && jobs.playable(movie)) hub.create({ movieId: movie.id, duration: movie.duration, code: saved.code, probe: true, voice: saved.voice === true, webcam: saved.webcam === true, languages: saved.languages });
     } catch { }
   }
+  const pruneSessions = () => {
+    const now = Date.now();
+    for (const [token, existing] of sessions) if (existing.expires <= now) sessions.delete(token);
+  };
   const cookie = (res, session) => {
+    if (sessions.size >= maxSessions) {
+      pruneSessions();
+      while (sessions.size >= maxSessions) {
+        let victim = null;
+        for (const [key, existing] of sessions) {
+          if (!existing.admin) { victim = key; break; }
+        }
+        if (victim === null) victim = sessions.keys().next().value;
+        if (victim === undefined) break;
+        sessions.delete(victim);
+      }
+    }
     const token = randomBytes(32).toString('hex');
+    session.token = token;
     sessions.set(token, session);
     res.cookie('sid', token, { httpOnly: true, sameSite: 'strict', secure, maxAge: ttlMs(), path: '/' });
   };
@@ -175,15 +202,23 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
   const inviteLimiter = rateLimit({ windowMs: 60_000, limit: () => settings.get('inviteLimit'), standardHeaders: 'draft-8', legacyHeaders: false });
   app.get('/healthz', (req, res) => res.json({ ok: true }));
   app.get('/api/session', (req, res) => res.json({ authenticated: !!req.session, admin: !!req.session?.admin, adminRole: req.session?.adminRole ?? null, adminLanguages: req.session?.adminLanguages ?? null }));
-  app.post('/api/login', loginLimiter, (req, res) => {
+  app.post('/api/login', loginLimiter, async (req, res) => {
     const attempt = typeof req.body.password === 'string' && req.body.password.length <= 512 ? req.body.password : null;
-    const role = attempt && Object.keys(hashes).find(role => timingSafeEqual(hashes[role], scryptSync(attempt, salt, 64)));
+    let role = null;
+    if (attempt) {
+      const derived = await scryptAsync(attempt, salt, 64);
+      for (const candidate of Object.keys(hashes)) {
+        const match = timingSafeEqual(hashes[candidate], derived);
+        if (match && !role) role = candidate;
+      }
+    }
     if (!role) throw fail(401, 'Mot de passe incorrect.');
+    if (req.session?.token) sessions.delete(req.session.token);
     cookie(res, { admin: true, adminRole: role, adminLanguages: ACCOUNT_LANGUAGES[role], rooms: new Set(), expires: Date.now() + ttlMs() });
     res.json({ ok: true });
   });
   app.post('/api/logout', (req, res) => {
-    for (const [token, session] of sessions) if (session === req.session) sessions.delete(token);
+    if (req.session?.token) sessions.delete(req.session.token);
     res.clearCookie('sid', { path: '/', httpOnly: true, sameSite: 'strict', secure }); res.json({ ok: true });
   });
   app.get('/api/movies', authenticated, (req, res) => res.json([...store.movies.values()]
@@ -200,8 +235,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
     res.status(201).json({ id: room.id, code: room.code, link: `${origin}/#invite=${room.code}` });
   });
   app.get('/api/rooms', admin, (req, res) => {
-    const scope = req.session.adminLanguages ?? ['fr', 'ko'];
-    res.json(hub.list().filter(room => (room.languages ?? ['fr', 'ko']).every(code => scope.includes(code))));
+    res.json(hub.list().filter(room => adminInScope(req.session, room)));
   });
   app.get('/api/settings', admin, (req, res) => res.json({ fields: settings.describe() }));
   app.patch('/api/settings', admin, (req, res) => {
@@ -233,13 +267,16 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
     res.json(hub.state(room, { details: !!req.session?.admin }));
   });
   app.delete('/api/rooms/:id', admin, (req, res) => {
-    forgetRoom(hub.get(req.params.id));
+    const room = hub.get(req.params.id);
+    if (!adminInScope(req.session, room)) throw fail(404, 'Room introuvable.');
+    forgetRoom(room);
     hub.remove(req.params.id);
+    telemetryFiles.delete(room.id);
     res.json({ ok: true });
   });
   app.post('/api/rooms/:id/movie', admin, (req, res) => {
     const room = hub.get(req.params.id);
-    if (!access(req, room)) throw fail(404, 'Room introuvable.');
+    if (!adminInScope(req.session, room)) throw fail(404, 'Room introuvable.');
     const movie = getMovie(req.body.movieId);
     if (!jobs.playable(movie)) throw fail(409, 'Film non préparé.');
     hub.setMovie(room, movie); if (room.probe) persistRoom(room); res.json({ ok: true });
@@ -249,7 +286,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
   // Le membre doit être connu de la séance : un identifiant jamais connecté est
   // rejeté comme une room introuvable. L'écriture est tamponnée par le journal
   // et ne peut jamais échouer côté client.
-  const telemetryFiles = new Set();
+  const telemetryFiles = new Map();
   const telemetryRoom = (req, res, next) => {
     req.room = hub.get(req.params.id);
     next(access(req, req.room) ? undefined : fail(404, 'Room introuvable.'));
@@ -287,7 +324,9 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
     // invité ne parle pas au nom d'un autre participant.
     if (!hub.memberSeen(room.id, memberId) || hub.memberSession(room.id, memberId) !== req.session) throw fail(404, 'Room introuvable.');
     const base = `${room.code}-${memberId}`;
-    if (!telemetryFiles.has(base)) { telemetryFiles.add(base); console.log(`[room ${room.tag}] télémétrie → data/telemetry/${base}.ndjson`); }
+    let seen = telemetryFiles.get(room.id);
+    if (!seen) telemetryFiles.set(room.id, seen = new Set());
+    if (!seen.has(base)) { seen.add(base); console.log(`[room ${room.tag}] télémétrie → data/telemetry/${base}.ndjson`); }
     const at = Date.now();
     // L'horodatage et le membre du serveur passent en dernier : un événement
     // ne les réécrit pas. `room` reste au client quand il en porte un : c'est
@@ -312,6 +351,12 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
     try { return (await readdir(path.join(store.root, 'uploads'), { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name); }
     catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   };
+  let uploadCreateChain = Promise.resolve();
+  const serializeUpload = fn => {
+    const next = uploadCreateChain.then(fn, fn);
+    uploadCreateChain = next.catch(() => {});
+    return next;
+  };
   app.post('/api/uploads', admin, async (req, res) => {
     const { size, name, fingerprint } = req.body;
     const { kind = 'movie', movieId, label = name, language = 'und' } = req.body;
@@ -324,16 +369,29 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
     }
     if (!Number.isSafeInteger(size) || size <= 0 || size > settings.get('maxMovieGb') * 1024 ** 3 || typeof name !== 'string' || name.length > 250) throw fail(400, `Fichier invalide (maximum ${settings.get('maxMovieGb')} Go).`);
     if (fingerprint !== undefined && (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint))) throw fail(400, 'Empreinte invalide.');
-    if ((await listUploads()).length >= settings.get('maxPending')) throw fail(409, 'Terminer ou supprimer les uploads précédents.');
-    const disk = await statfs(store.root);
-    if (disk.bavail * disk.bsize < size * 2.2) throw fail(409, 'Espace disque insuffisant pour l’original et sa préparation.');
-    const id = randomUUID(); await mkdir(uploadPath(id));
-    const info = { id, name, size, fingerprint, kind, movieId, label, language, chunkSize: chunkBytes(), createdAt: Date.now() };
-    // An interrupted creation must not leave a directory the cap would count forever.
-    try {
-      await writeFile(path.join(uploadPath(id), 'upload.json'), JSON.stringify(info));
-      await writeFile(path.join(uploadPath(id), 'source'), '');
-    } catch (error) { await rm(uploadPath(id), { recursive: true, force: true }); throw error; }
+    // Serialize pending cap and disk checks so concurrent requests cannot overshoot either bound.
+    const info = await serializeUpload(async () => {
+      const pendingIds = await listUploads();
+      if (pendingIds.length >= settings.get('maxPending')) throw fail(409, 'Terminer ou supprimer les uploads précédents.');
+      const disk = await statfs(store.root);
+      let pendingRequired = 0;
+      for (const pendingId of pendingIds) {
+        try {
+          const existing = await uploadInfo(pendingId);
+          const written = await stat(path.join(uploadPath(pendingId), 'source')).then(entry => entry.size, () => 0);
+          pendingRequired += Math.max(0, existing.size * 2.2 - written);
+        } catch {}
+      }
+      if (disk.bavail * disk.bsize < pendingRequired + size * 2.2) throw fail(409, 'Espace disque insuffisant pour l’original et sa préparation.');
+      const id = randomUUID(); await mkdir(uploadPath(id));
+      const created = { id, name, size, fingerprint, kind, movieId, label, language, chunkSize: chunkBytes(), createdAt: Date.now() };
+      // An interrupted creation must not leave a directory the cap would count forever.
+      try {
+        await writeFile(path.join(uploadPath(id), 'upload.json'), JSON.stringify(created));
+        await writeFile(path.join(uploadPath(id), 'source'), '');
+      } catch (error) { await rm(uploadPath(id), { recursive: true, force: true }); throw error; }
+      return created;
+    });
     res.status(201).json({ ...info, offset: 0 });
   });
   app.get('/api/uploads', admin, async (req, res) => {
@@ -445,6 +503,10 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
         },
       }));
       movie.status = 'ready';
+      const keptTracks = new Set((movie.subtitles ?? []).map(track => `${movie.id}:${track.id}`));
+      for (const key of timingAnalyses.keys()) {
+        if (key.startsWith(`${movie.id}:`) && !keptTracks.has(key)) timingAnalyses.delete(key);
+      }
       // No active viewer can reference previous generations while a movie is prepared.
       for (const entry of await readdir(store.directory(movie.id), { withFileTypes: true })) {
         if (entry.isDirectory() && ID.test(entry.name) && entry.name !== movie.generation) {
@@ -468,7 +530,12 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
     const movie = jobs.idle(req.params.id);
     if (hub.movieAssigned(movie.id)) throw fail(409, 'Fermer les rooms de ce film avant suppression.');
     const release = jobs.claimMovie(movie.id);
-    try { await rm(store.directory(movie.id), { recursive: true, force: true }); store.movies.delete(movie.id); res.json({ ok: true }); }
+    try {
+      await rm(store.directory(movie.id), { recursive: true, force: true });
+      store.movies.delete(movie.id);
+      purgeTiming(movie.id);
+      res.json({ ok: true });
+    }
     finally { release(); }
   });
   app.post('/api/movies/:id/subtitles', admin, express.raw({ type: 'text/plain', limit: FIELDS.maxSubtitleMb.max * 1024 ** 2 }), async (req, res) => {
@@ -508,6 +575,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
       const directory = path.join(store.directory(movie.id), movie.generation);
       await writeMaster(directory, movie.audio, subtitles, movie.renditions);
       movie.subtitles = subtitles; store.save(movie);
+      purgeTiming(movie.id, track.id);
       await unlink(path.join(directory, track.filename)); await unlink(path.join(directory, `sub_${track.id}.m3u8`));
       await rm(path.join(directory, `sub_${track.id}.original.vtt`), { force: true });
       for (const rendition of movie.renditions ?? []) {
@@ -579,6 +647,10 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
   // résultat honnête, pas une erreur — et un résultat resté « done » reste
   // consultable à la réouverture de la boîte.
   const timingAnalyses = new Map();
+  const purgeTiming = (movieId, trackId) => {
+    if (trackId) timingAnalyses.delete(`${movieId}:${trackId}`);
+    else for (const key of timingAnalyses.keys()) if (key.startsWith(`${movieId}:`)) timingAnalyses.delete(key);
+  };
   app.post('/api/movies/:id/subtitles/:track/auto-timing', admin, async (req, res) => {
     const movie = getMovie(req.params.id);
     if (movie.status !== 'ready') throw fail(409, 'Film non préparé.');
@@ -656,7 +728,9 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
           bytes: Number(res.getHeader('content-length')) || 0,
           ms: Date.now() - started, cache: res.statusCode === 304 }]);
       }
-      if (error) next(error);
+      if (error && !req.aborted && !['ECONNABORTED', 'ECONNRESET', 'EPIPE'].includes(error.code)) {
+        next(error);
+      }
     });
   });
   app.get('/vendor/hls.js', (req, res) => res.sendFile(path.join(ROOT, 'node_modules/hls.js/dist/hls.min.js'), { maxAge: '1d' }));
@@ -686,7 +760,8 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
   journal.prune().catch(() => {});
   const pruner = setInterval(() => journal.prune().catch(() => {}), 3600_000);
   const cleaner = setInterval(() => {
-    for (const [token, session] of sessions) if (session.expires <= Date.now()) sessions.delete(token);
+    pruneSessions();
+    for (const roomId of telemetryFiles.keys()) if (!hub.get(roomId)) telemetryFiles.delete(roomId);
   }, 10_000);
   const close = async () => {
     clearInterval(cleaner); clearInterval(pruner);

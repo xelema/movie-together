@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { WebSocket } from 'ws';
 import { createApplication } from '../src/app.js';
@@ -12,14 +13,14 @@ const PASSWORD = 'test-password-long-enough';
 
 // One application on a scratch data directory, its movies written as stored
 // metadata, closed with every handle once the test ends.
-async function boot(t, { movies = [], settings } = {}) {
+async function boot(t, { movies = [], settings, maxSessions } = {}) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'movie-night-robust-'));
   for (const movie of movies) {
     await mkdir(path.join(dataDir, 'movies', movie.id), { recursive: true });
     await writeFile(path.join(dataDir, 'movies', movie.id, 'movie.json'), JSON.stringify(movie));
   }
   if (settings) await writeFile(path.join(dataDir, 'settings.json'), JSON.stringify(settings));
-  const instance = createApplication({ dataDir, password: PASSWORD, origin: ORIGIN, env: {} });
+  const instance = createApplication({ dataDir, password: PASSWORD, origin: ORIGIN, env: {}, ...(maxSessions ? { maxSessions } : {}) });
   await new Promise(resolve => instance.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${instance.server.address().port}`;
   t.after(async () => { await instance.close(); await rm(dataDir, { recursive: true, force: true }); });
@@ -167,4 +168,147 @@ test('a participant only writes its own journal, under the server envelope', asy
   assert.equal(lines[0].room, 'usurpation');
   // The caps event's own séance descriptor is part of the contract and stays.
   assert.deepEqual(lines[1].room, { probe: false });
+});
+
+test('CSP explicitly restricts font-src to self', async t => {
+  const { request } = await boot(t);
+  const res = await request('/healthz');
+  const csp = res.headers.get('content-security-policy') || '';
+  assert.match(csp, /font-src 'self'(?:;|$)/);
+  assert.doesNotMatch(csp, /font-src[^;]*(?:https:|data:)/);
+});
+
+test('sessions are capped, evict oldest non-admin first, and logout is immediate', async t => {
+  const { request, cookie } = await boot(t, { movies: [ready(1)], maxSessions: 3 });
+  const room = await (await request('/api/rooms', { cookie, method: 'POST', body: { movieId: movieId(1), code: 'cap-sess' } })).json();
+  const join = async () => (await request('/api/join', { method: 'POST', body: { code: room.code } }))
+    .headers.get('set-cookie').split(';')[0];
+  const sessionOf = async c => (await request('/api/session', { cookie: c })).json();
+
+  // Admin + 2 guests reach the cap of 3 sessions.
+  const guest1 = await join();
+  const guest2 = await join();
+  assert.equal((await sessionOf(cookie)).admin, true);
+  assert.equal((await sessionOf(guest1)).authenticated, true);
+  assert.equal((await sessionOf(guest2)).authenticated, true);
+
+  // A third guest evicts the oldest non-admin session (guest1) while keeping admin.
+  const guest3 = await join();
+  assert.equal((await sessionOf(cookie)).admin, true);
+  assert.equal((await sessionOf(guest1)).authenticated, false);
+  assert.equal((await sessionOf(guest2)).authenticated, true);
+  assert.equal((await sessionOf(guest3)).authenticated, true);
+
+  // Logout removes the session immediately.
+  assert.equal((await request('/api/logout', { cookie: guest2, method: 'POST', body: {} })).status, 200);
+  assert.equal((await sessionOf(guest2)).authenticated, false);
+});
+
+test('concurrent upload creations cannot exceed maxPending', async t => {
+  const { request, cookie } = await boot(t, { settings: { maxPending: 2 } });
+  const responses = await Promise.all(Array.from({ length: 5 }, (_, index) =>
+    request('/api/uploads', { cookie, method: 'POST', body: { name: `film-${index}.mkv`, size: 1024 } })));
+  const statuses = responses.map(res => res.status).sort();
+  assert.deepEqual(statuses, [201, 201, 409, 409, 409]);
+  const pending = await (await request('/api/uploads', { cookie })).json();
+  assert.equal(pending.length, 2);
+});
+
+test('client disconnect during /media sendFile does not log a 500 server error', async t => {
+  const generation = '11111111-2222-4333-8444-555555555555';
+  const movie = { id: movieId(1), title: 'Big Seg', status: 'ready', duration: 60, generation };
+  const { dataDir, base, cookie } = await boot(t, { movies: [movie] });
+  const dir = path.join(dataDir, 'movies', movie.id, generation);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'segment_0_000000.m4s'), Buffer.alloc(4 * 1024 * 1024, 0x41));
+
+  const errors = [];
+  const origError = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  t.after(() => { console.error = origError; });
+
+  await new Promise(resolve => {
+    const req = http.get(`${base}/media/${movie.id}/segment_0_000000.m4s`, { headers: { Cookie: cookie } }, res => {
+      res.once('data', () => { req.destroy(); resolve(); });
+    });
+    req.on('error', () => resolve());
+  });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual(errors, []);
+});
+
+test('deleting rooms purges telemetryFiles and deleting tracks or movies purges timingAnalyses', async t => {
+  const generation = '22222222-3333-4444-8555-666666666666';
+  const trackId = '33333333-4444-4555-8666-777777777777';
+  const movie = {
+    id: movieId(1), title: 'Purge Film', status: 'ready', duration: 60, generation,
+    subtitles: [{ id: trackId, label: 'French', language: 'fr', filename: `sub_${trackId}.vtt`, external: true }],
+    audio: [{ index: 0 }],
+    renditions: [],
+  };
+  const app = await boot(t, { movies: [movie] });
+  const dir = path.join(app.dataDir, 'movies', movie.id, generation);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'base.m3u8'), '#EXTM3U\n');
+  await writeFile(path.join(dir, `sub_${trackId}.vtt`), 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n');
+  await writeFile(path.join(dir, `sub_${trackId}.m3u8`), '#EXTM3U\n');
+
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  t.after(() => { console.log = origLog; });
+
+  // First room writes telemetry and logs its journal path once.
+  const first = await guestOf(t, app, movie.id, 'purge-code');
+  assert.equal((await app.request(`/api/rooms/${first.room.id}/telemetry`, {
+    cookie: first.guest, method: 'POST', body: { memberId: first.memberId, events: [{ t: 1, type: 'tick' }] },
+  })).status, 204);
+  first.socket.terminate();
+  assert.equal((await app.request(`/api/rooms/${first.room.id}`, { cookie: app.cookie, method: 'DELETE' })).status, 200);
+
+  // Recreating a room with the same code works cleanly without retaining stale telemetryFiles state.
+  const second = await guestOf(t, app, movie.id, 'purge-code');
+  assert.equal((await app.request(`/api/rooms/${second.room.id}/telemetry`, {
+    cookie: second.guest, method: 'POST', body: { memberId: second.memberId, events: [{ t: 1, type: 'tick' }] },
+  })).status, 204);
+  second.socket.terminate();
+  assert.equal((await app.request(`/api/rooms/${second.room.id}`, { cookie: app.cookie, method: 'DELETE' })).status, 200);
+  const telemetryLogs = logs.filter(line => line.includes('data/telemetry/purge-code-'));
+  assert.equal(telemetryLogs.length, 2);
+
+  // Start an auto-timing job (missing source settles quickly into error), then delete the subtitle track.
+  const start = await app.request(`/api/movies/${movie.id}/subtitles/${trackId}/auto-timing`, {
+    cookie: app.cookie, method: 'POST', body: {},
+  });
+  assert.equal(start.status, 202);
+  let state;
+  for (let i = 0; i < 100; i++) {
+    state = await (await app.request(`/api/movies/${movie.id}/subtitles/${trackId}/auto-timing`, { cookie: app.cookie })).json();
+    if (state.state !== 'running') break;
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  assert.equal(state.state, 'error');
+
+  // Deleting the subtitle track clears its timingAnalyses entry.
+  assert.equal((await app.request(`/api/movies/${movie.id}/subtitles/${trackId}`, { cookie: app.cookie, method: 'DELETE' })).status, 200);
+  // Re-attaching the same track id on the movie metadata sees state idle, not stale error.
+  const stored = app.instance.store.movies.get(movie.id);
+  stored.subtitles = [{ id: trackId, label: 'French', language: 'fr', filename: `sub_${trackId}.vtt`, external: true }];
+  const afterTrackDelete = await (await app.request(`/api/movies/${movie.id}/subtitles/${trackId}/auto-timing`, { cookie: app.cookie })).json();
+  assert.equal(afterTrackDelete.state, 'idle');
+
+  // Run auto-timing once more, then delete the whole movie and verify its entry is gone too.
+  assert.equal((await app.request(`/api/movies/${movie.id}/subtitles/${trackId}/auto-timing`, {
+    cookie: app.cookie, method: 'POST', body: {},
+  })).status, 202);
+  for (let i = 0; i < 100; i++) {
+    state = await (await app.request(`/api/movies/${movie.id}/subtitles/${trackId}/auto-timing`, { cookie: app.cookie })).json();
+    if (state.state !== 'running') break;
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  assert.equal(state.state, 'error');
+  assert.equal((await app.request(`/api/movies/${movie.id}`, { cookie: app.cookie, method: 'DELETE' })).status, 200);
+  app.instance.store.movies.set(movie.id, stored);
+  const afterMovieDelete = await (await app.request(`/api/movies/${movie.id}/subtitles/${trackId}/auto-timing`, { cookie: app.cookie })).json();
+  assert.equal(afterMovieDelete.state, 'idle');
 });

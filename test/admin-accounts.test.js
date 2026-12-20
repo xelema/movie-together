@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { WebSocket } from 'ws';
 import { createApplication } from '../src/app.js';
 
 const PW_KO = 'fr-ko-password-long-enough';
@@ -27,7 +28,7 @@ async function boot(t, options = {}) {
     return { status: response.status, cookie: response.headers.get('set-cookie')?.split(';')[0] };
   };
   const sessionOf = async cookie => (await request('/api/session', { cookie })).json();
-  return { request, login, sessionOf, movieId, hub: instance.hub };
+  return { request, login, sessionOf, movieId, hub: instance.hub, base, origin };
 }
 
 test('two accounts open two sessions, each bound to its language pair', async t => {
@@ -84,4 +85,60 @@ test('each admin creates and lists only rooms on its own pair', async t => {
   const viList = await (await request('/api/rooms', { cookie: vi })).json();
   assert.deepEqual(viList.map(room => room.code), ['frvi-room']);
   assert.deepEqual(viList[0].languages, ['fr', 'vi']);
+});
+
+test('admin scope isolates room read, movie switch, delete and websocket access', async t => {
+  const { request, login, movieId, base, origin } = await boot(t, { passwords: { 'fr-ko': PW_KO, 'fr-vi': PW_VI } });
+  const ko = (await login(PW_KO)).cookie;
+  const vi = (await login(PW_VI)).cookie;
+  const create = (cookie, code) => request('/api/rooms', { cookie, method: 'POST', body: { movieId, code } });
+  const koRoom = await (await create(ko, 'scope-ko')).json();
+  const viRoom = await (await create(vi, 'scope-vi')).json();
+
+  const tryWs = (roomId, cookieValue) => new Promise(resolve => {
+    const socket = new WebSocket(`${base.replace('http', 'ws')}/ws?room=${roomId}`,
+      { headers: { Cookie: cookieValue, Origin: origin } });
+    socket.on('unexpected-response', (_, res) => { socket.terminate(); resolve(res.statusCode); });
+    socket.on('error', () => resolve('error'));
+    socket.on('message', data => {
+      if (JSON.parse(data).type === 'welcome') { socket.terminate(); resolve(200); }
+    });
+  });
+
+  // Cross-scope access is denied across REST and WebSocket endpoints.
+  assert.equal((await request(`/api/rooms/${koRoom.id}`, { cookie: vi })).status, 404);
+  assert.equal((await request(`/api/rooms/${koRoom.id}/movie`, { cookie: vi, method: 'POST', body: { movieId } })).status, 404);
+  assert.equal((await request(`/api/rooms/${koRoom.id}`, { cookie: vi, method: 'DELETE' })).status, 404);
+  assert.equal(await tryWs(koRoom.id, vi), 403);
+
+  assert.equal((await request(`/api/rooms/${viRoom.id}`, { cookie: ko })).status, 404);
+  assert.equal((await request(`/api/rooms/${viRoom.id}/movie`, { cookie: ko, method: 'POST', body: { movieId } })).status, 404);
+  assert.equal((await request(`/api/rooms/${viRoom.id}`, { cookie: ko, method: 'DELETE' })).status, 404);
+  assert.equal(await tryWs(viRoom.id, ko), 403);
+
+  // In-scope operations continue to work normally.
+  assert.equal(await tryWs(koRoom.id, ko), 200);
+  assert.equal((await request(`/api/rooms/${koRoom.id}/movie`, { cookie: ko, method: 'POST', body: { movieId } })).status, 200);
+  assert.equal((await request(`/api/rooms/${koRoom.id}`, { cookie: ko, method: 'DELETE' })).status, 200);
+  assert.equal((await request(`/api/rooms/${viRoom.id}`, { cookie: vi, method: 'DELETE' })).status, 200);
+});
+
+test('async login keeps the event loop responsive and revokes any prior session cookie', async t => {
+  const { request, login, sessionOf } = await boot(t, { passwords: { 'fr-ko': PW_KO, 'fr-vi': PW_VI } });
+  const first = await login(PW_KO);
+  assert.equal(first.status, 200);
+  assert.equal((await sessionOf(first.cookie)).authenticated, true);
+
+  let ticks = 0;
+  const probe = setInterval(() => { ticks++; }, 5);
+  try {
+    // Logging in while carrying an existing session invalidates the old cookie.
+    const second = await request('/api/login', { cookie: first.cookie, method: 'POST', body: { password: PW_VI } });
+    assert.equal(second.status, 200);
+    const nextCookie = second.headers.get('set-cookie').split(';')[0];
+    assert.notEqual(nextCookie, first.cookie);
+    assert.equal((await sessionOf(first.cookie)).authenticated, false);
+    assert.equal((await sessionOf(nextCookie)).adminRole, 'fr-vi');
+  } finally { clearInterval(probe); }
+  assert.ok(ticks > 0, 'event loop ticked during async scrypt login');
 });
