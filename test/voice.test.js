@@ -222,6 +222,29 @@ test('cancel, disconnect and the listening limit always release the room lock', 
   assert.ok(again);
 });
 
+test('first PCM frame resets the server listenMs deadline so permission delays do not clip speech', async t => {
+  const { admin, createRoom, open, send, service, hub } = await boot(t, {
+    timing: { listenMs: 260 }, patch: { voiceCooldown: 0 } });
+  const room = await createRoom({ code: 'timer-reset-room', voice: true });
+  const a = await open(room.id, admin, 'Alex');
+  send(a, 'start', 'fr');
+  await a.waitFor(m => m.state === 'started');
+  // Simulate spending most of listenMs on the browser mic permission prompt.
+  await new Promise(resolve => setTimeout(resolve, 160));
+  a.socket.send(tone(300, 2));
+  await a.settle();
+  // Past the original 260 ms mark (160 + 140 = 300 ms), the prise is still listening
+  // because the first PCM frame granted a fresh 260 ms listening window.
+  await new Promise(resolve => setTimeout(resolve, 140));
+  assert.equal(hub.get(room.id).utterance?.state, 'listening');
+  a.socket.send(tone(300, 2));
+  await a.settle();
+  assert.equal(hub.get(room.id).utterance?.bytes, 960 * 4);
+  const result = await a.waitFor(m => m.type === 'voice' && m.state === 'result');
+  assert.equal(result.text, '영화 안녕하세요.');
+  assert.equal(service.sessions.length, 1);
+});
+
 test('a cancelled prise frees the lock, closes upstream and withdraws partials', async t => {
   const { admin, createRoom, join, open, voice, send, service } = await boot(t, { patch: { voiceCooldown: 0 } });
   const room = await createRoom({ code: 'cancel-room', voice: true });

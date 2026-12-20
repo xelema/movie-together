@@ -127,20 +127,20 @@ export function attachVoice({ mic, local, supertitle, player, t, label, onEvent 
       const granted = stream ?? await getUserMedia('microphone', {
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } },
       (reason, detail) => emit({ recovery: reason, detail: String(detail ?? '').slice(0, 60) }));
-      // Une permission résolue après une demande plus récente produirait un flux
-      // orphelin encore actif : il est arrêté plutôt qu'adopté.
-      if (stale()) {
-        if (granted !== stream) granted.getTracks().forEach(track => track.stop());
+      // Stop any stream granted after a newer tap or a server refusal/disconnect.
+      if (stale() || state !== 'starting') {
+        if (granted !== stream) {
+          for (const track of granted.getTracks()) { track.enabled = false; track.stop(); }
+        }
         return false;
       }
       stream = granted;
-      // La piste n'est active que pendant l'écoute : elle reste muette tant que
-      // la séance n'a pas accordé la prise, et après un refus arrivé entre-temps.
+      // Keep the track muted until the server grants listening.
       stream.getAudioTracks().forEach(track => { track.enabled = false; });
       if (!worklet) {
         await audioContext.audioWorklet.addModule('/voice-worklet.js');
-        if (stale()) {
-          granted.getTracks().forEach(track => track.stop());
+        if (stale() || state !== 'starting') {
+          for (const track of granted.getTracks()) { track.enabled = false; track.stop(); }
           if (stream === granted) stream = null;
           return false;
         }
@@ -186,20 +186,17 @@ export function attachVoice({ mic, local, supertitle, player, t, label, onEvent 
     clearTimeout(watchdog);
     watchdog = setTimeout(() => abort(t('La traduction a expiré.', '번역 시간이 초과되었습니다.', 'Bản dịch đã hết thời gian.')), PROCESS_GRACE_MS);
   };
-  const tap = async () => {
+  const tap = () => {
     if (state === 'listening') return stopSpeaking();
     if (state !== 'idle' && state !== 'error') return;
     // Capture the interface language at tap time so the server fixes the direction.
     const lang = language();
-    const seq = ++armSeq;
     tapAt = performance.now();
     sent.frames = 0; sent.bytes = 0; sent.refused = 0;
     setState('starting');
-    // Acquire the mic inside the user gesture before sending start so permission prompts
-    // do not burn the server listening window.
-    hardware = beginCapture(seq);
-    const armed = await hardware;
-    if (!armed || seq !== armSeq || state !== 'starting') return;
+    // Arm the mic inside the user gesture and request the room lock right away so
+    // busy or cooldown refusals arrive immediately. The server resets listenMs on the first frame.
+    hardware = beginCapture(++armSeq);
     player.send({ type: 'voice', action: 'start', lang });
   };
   const message = async event => {

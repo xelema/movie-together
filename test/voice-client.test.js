@@ -171,52 +171,62 @@ test('stopSpeaking and fail immediately stop mic tracks to release audio hardwar
   voice.dispose();
 });
 
-test('tap acquires microphone inside the user gesture before sending voice start', async t => {
-  let resolveMic, rejectMic;
+test('tap sends start immediately while arming mic in gesture and stops orphan or refused streams', async t => {
+  const pending = [];
   let calls = 0;
   const { streams } = stubCapture(t, {
     getUserMedia: makeStream => {
       calls++;
       return new Promise((resolve, reject) => {
-        resolveMic = () => resolve(makeStream());
-        rejectMic = reject;
+        pending.push({ resolve: () => resolve(makeStream()), reject });
       });
     },
   });
   const mic = fakeButton(), local = { textContent: '', hidden: true, dataset: {} }, supertitle = { textContent: '', hidden: true, dataset: {} };
   const player = { sent: [], send(message) { this.sent.push(message); }, sendFrame: () => true };
   const voice = attachVoice({ mic, local, supertitle, player, t: fr => fr, label: message => message });
-  // AudioContext and getUserMedia start synchronously inside the tap gesture,
-  // while start waits until permission resolves so listenMs is never burned.
-  const pending = mic.click();
+  // Tap 1: AudioContext, getUserMedia and voice start all fire inside the gesture,
+  // so a busy refusal arrives immediately even while the permission prompt is open.
+  mic.click();
   assert.equal(mic.dataset.state, 'starting');
   assert.equal(FakeAudioContext.instances.length, 1);
   assert.equal(calls, 1);
-  assert.deepEqual(player.sent, []);
-  resolveMic();
-  await pending;
   assert.deepEqual(player.sent, [{ type: 'voice', action: 'start', lang: 'fr' }]);
-  // Disconnect while starting stops the stream and returns to idle.
-  await voice.message(null);
+  await voice.message({ state: 'failed', error: 'busy', message: 'Un participant parle déjà.' });
+  assert.equal(mic.dataset.state, 'error');
+  clearTimeout(local.hideTimer);
+  // Tap 2 overlaps the still-pending first prompt and is also refused as busy.
+  mic.click();
+  assert.equal(calls, 2);
+  await voice.message({ state: 'failed', error: 'busy', message: 'Un participant parle déjà.' });
+  assert.equal(mic.dataset.state, 'error');
+  clearTimeout(local.hideTimer);
+  // Both delayed grants resolve after refusal: both tracks are muted and stopped.
+  pending.splice(0).forEach(entry => entry.resolve());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(streams.length, 2);
+  assert.equal(streams[0].track.enabled, false);
   assert.equal(streams[0].track.stopped, true);
-  assert.equal(mic.dataset.state, 'idle');
-  // A denied permission never sends start over the websocket.
+  assert.equal(streams[1].track.enabled, false);
+  assert.equal(streams[1].track.stopped, true);
+  // A stale server started message while in error is cancelled without leaving error state.
   player.sent.length = 0;
-  const denied = mic.click();
-  rejectMic(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
-  await denied;
-  assert.deepEqual(player.sent, []);
+  await voice.message({ state: 'started', utterance: 'ghost', seq: 99 });
+  assert.equal(mic.dataset.state, 'error');
+  assert.deepEqual(player.sent, [{ type: 'voice', action: 'cancel' }]);
+  // A denied permission after started cancels the server utterance cleanly.
+  player.sent.length = 0;
+  mic.click();
+  const started = voice.message({ state: 'started', utterance: 'u3', seq: 3 });
+  pending.shift().reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+  await started;
   assert.equal(mic.dataset.state, 'error');
   assert.equal(local.textContent, 'Micro refusé.');
+  assert.deepEqual(player.sent, [
+    { type: 'voice', action: 'start', lang: 'fr' },
+    { type: 'voice', action: 'cancel' },
+  ]);
   clearTimeout(local.hideTimer);
-  // A disconnect while the permission prompt is open stops the late orphan stream.
-  player.sent.length = 0;
-  const orphan = mic.click();
-  await voice.message(null);
-  resolveMic();
-  await orphan;
-  assert.deepEqual(player.sent, []);
-  assert.equal(streams[1].track.stopped, true);
   voice.dispose();
 });
 

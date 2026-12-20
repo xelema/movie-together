@@ -247,6 +247,12 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       utterance.bytes + data.length > Math.ceil(timing.listenMs / 30 + 10) * VOICE_FRAME) {
       return failUtterance(room, utterance, 'invalid', 'Trame vocale invalide.');
     }
+    // Reset the listening deadline once on the first audio frame so time spent
+    // answering the browser mic permission prompt does not cut speaking time short.
+    if (utterance.bytes === 0) {
+      clearTimeout(utterance.timer);
+      utterance.timer = setTimeout(() => finishUtterance(room, utterance), timing.listenMs);
+    }
     utterance.bytes += data.length;
     // Session déjà ouverte : la trame part au fournisseur puis est effacée.
     if (utterance.live) { utterance.live.send(data); data.fill(0); return; }
