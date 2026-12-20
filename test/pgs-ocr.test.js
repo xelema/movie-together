@@ -104,3 +104,58 @@ test('a crop is bounded by its object, not by the stream', () => {
   const image = coverage(set);
   assert.deepEqual([image.width, image.height], [400, 40]);
 });
+
+test('parseDisplaySets and decodeRun handle truncated and malformed segments without throwing', () => {
+  // Truncated PCS (too short for header, count exceeding segment, truncated crop).
+  const pcsShort = segment(0x16, Buffer.alloc(5));
+  const pcsOverflowCount = segment(0x16, Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 1, 0, 0, 0, 0]));
+  const pcsTruncatedCrop = segment(0x16, Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0x40, 0, 0, 0, 0, 0, 1]));
+  // Truncated window definition segment.
+  const wdsEmpty = segment(0x17, Buffer.alloc(0));
+  const wdsTruncated = segment(0x17, Buffer.from([3, 0, 0, 1]));
+  // Palette with size < 2 and trailing partial entry.
+  const palEmpty = segment(0x14, Buffer.alloc(0));
+  const palShort = segment(0x14, Buffer.from([0]));
+  const palPartial = segment(0x14, Buffer.from([0, 0, 1, 235]));
+  // Object definition with short header or length exceeding segment bounds.
+  const odsShort = segment(0x15, Buffer.from([0, 1]));
+  const odsShortFirst = segment(0x15, Buffer.from([0, 1, 0, 0x80, 0]));
+  const odsOversizedLen = segment(0x15, Buffer.from([0, 1, 0, 0xc0, 0x01, 0x00, 0x00, 0, 16, 0, 8]));
+  const end = segment(0x80, Buffer.alloc(0));
+
+  const combined = Buffer.concat([
+    pcsShort, end, pcsOverflowCount, end, pcsTruncatedCrop, end,
+    wdsEmpty, wdsTruncated, palEmpty, palShort, palPartial,
+    odsShort, odsShortFirst, odsOversizedLen, end,
+  ]);
+  const sets = parseDisplaySets(combined);
+  assert.ok(Array.isArray(sets));
+
+  // Truncated RLE sequences must not read past buffer end or throw.
+  for (const data of [Buffer.from([0x00]), Buffer.from([0x00, 0x40]), Buffer.from([0x00, 0x81]), Buffer.from([0x00, 0xc1, 0x00])]) {
+    const decoded = decodeRun(data, 16, 2);
+    assert.equal(decoded.length, 32);
+  }
+});
+
+test('ocrSubtitleTrack runs in a worker, forwards progress and enforces ffmpeg timeout', async () => {
+  const progress = [];
+  let lag = 0, last = performance.now();
+  const probe = setInterval(() => { const now = performance.now(); lag = Math.max(lag, now - last - 20); last = now; }, 20);
+  try {
+    const result = await ocrSubtitleTrack(FIXTURE, 0, {
+      duration: 45,
+      onProgress: (done, total) => progress.push([done, total]),
+    });
+    assert.ok(result.images > 0);
+    assert.ok(progress.length > 0);
+    assert.equal(progress.at(-1)[0], progress.at(-1)[1]);
+    await new Promise(resolve => setTimeout(resolve, 40));
+  } finally { clearInterval(probe); }
+  assert.ok(lag < 400, `event loop blocked ${Math.round(lag)} ms`);
+
+  await assert.rejects(
+    ocrSubtitleTrack(FIXTURE, 0, { duration: 45, timeout: 1 }),
+    /Extraction PGS trop longue/,
+  );
+});

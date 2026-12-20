@@ -8,14 +8,19 @@
 //
 // Timings come from the stream itself, so the produced cues are frame-accurate.
 
-import { execFile } from 'node:child_process';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ort from 'onnxruntime-node';
+import { Worker } from 'node:worker_threads';
 
 const DET_MODEL = fileURLToPath(new URL('./models/pgs-ocr-det.onnx', import.meta.url));
 const REC_MODEL = fileURLToPath(new URL('./models/pgs-ocr-rec.onnx', import.meta.url));
 const CHARSET = fileURLToPath(new URL('./models/pgs-ocr-charset.json', import.meta.url));
+const FFMPEG_TIMEOUT_MS = 30 * 60_000;
+const STDERR_MAX = 8192;
 
 const SEGMENT_PALETTE = 0x14, SEGMENT_OBJECT = 0x15, SEGMENT_PRESENTATION = 0x16, SEGMENT_END = 0x80;
 const TRANSPARENT = 0;      // palette entry 0 is transparent, whatever the stream stored
@@ -36,10 +41,19 @@ export function decodeRun(data, width, height) {
   while (index < data.length && line < height) {
     let color = data[index++], run = 1;
     if (color === 0) {
+      if (index >= data.length) break;
       const flags = data[index++];
       run = flags & 0x3f;
-      if (flags & 0x40) run = (run << 8) + data[index++];
-      color = (flags & 0x80) ? data[index++] : TRANSPARENT;
+      if (flags & 0x40) {
+        if (index >= data.length) break;
+        run = (run << 8) + data[index++];
+      }
+      if (flags & 0x80) {
+        if (index >= data.length) break;
+        color = data[index++];
+      } else {
+        color = TRANSPARENT;
+      }
     }
     if (run > 0 && at + run <= limit) { pixels.fill(color, at, at + run); at += run; }
     else if (!run) line++;
@@ -69,49 +83,74 @@ export function parseDisplaySets(buffer) {
     const start = at + 13, end = start + size;
     if (end > buffer.length) break;
     if (type === SEGMENT_PRESENTATION) {
-      const count = buffer[start + 10], items = [];
-      let cursor = start + 11;
-      for (let n = 0; n < count; n++) {
-        const objectId = buffer.readUInt16BE(cursor), windowId = buffer[cursor + 2], cropped = buffer[cursor + 3];
-        let x = buffer.readUInt16BE(cursor + 4), y = buffer.readUInt16BE(cursor + 6), crop = null;
-        cursor += 8;
-        if (cropped) {
-          crop = { x: buffer.readUInt16BE(cursor), y: buffer.readUInt16BE(cursor + 2),
-            width: buffer.readUInt16BE(cursor + 4), height: buffer.readUInt16BE(cursor + 6) };
+      if (start + 11 <= end) {
+        const count = buffer[start + 10], items = [];
+        let cursor = start + 11;
+        for (let n = 0; n < count; n++) {
+          if (cursor + 8 > end) break;
+          const objectId = buffer.readUInt16BE(cursor), windowId = buffer[cursor + 2], cropped = buffer[cursor + 3];
+          const x = buffer.readUInt16BE(cursor + 4), y = buffer.readUInt16BE(cursor + 6);
+          let crop = null;
           cursor += 8;
+          if (cropped) {
+            if (cursor + 8 > end) break;
+            crop = { x: buffer.readUInt16BE(cursor), y: buffer.readUInt16BE(cursor + 2),
+              width: buffer.readUInt16BE(cursor + 4), height: buffer.readUInt16BE(cursor + 6) };
+            cursor += 8;
+          }
+          items.push({ objectId, windowId, crop, x, y });
         }
-        items.push({ objectId, windowId, crop, x, y });
+        presentation = { pts, paletteId: buffer[start + 9], items };
       }
-      presentation = { pts, paletteId: buffer[start + 9], items };
     } else if (type === 0x17) {
-      const count = buffer[start];
-      let cursor = start + 1;
-      for (let n = 0; n < count; n++) {
-        windows.set(buffer[cursor], { x: buffer.readUInt16BE(cursor + 1), y: buffer.readUInt16BE(cursor + 3),
-          width: buffer.readUInt16BE(cursor + 5), height: buffer.readUInt16BE(cursor + 7) });
-        cursor += 9;
+      if (start + 1 <= end) {
+        const count = buffer[start];
+        let cursor = start + 1;
+        for (let n = 0; n < count; n++) {
+          if (cursor + 9 > end) break;
+          windows.set(buffer[cursor], { x: buffer.readUInt16BE(cursor + 1), y: buffer.readUInt16BE(cursor + 3),
+            width: buffer.readUInt16BE(cursor + 5), height: buffer.readUInt16BE(cursor + 7) });
+          cursor += 9;
+        }
       }
     } else if (type === SEGMENT_PALETTE) {
-      const id = buffer[start], table = palettes.get(id) ?? new Uint8Array(256 * 4);
-      for (let n = 0; n < (size - 2) / 5; n++) {
-        const entry = start + 2 + n * 5, slot = buffer[entry] * 4;
-        const [r, g, b] = toRgb(buffer[entry + 1], buffer[entry + 2], buffer[entry + 3]);
-        table.set([r, g, b, buffer[entry + 4]], slot);
+      if (size >= 2) {
+        const id = buffer[start], table = palettes.get(id) ?? new Uint8Array(256 * 4);
+        for (let entry = start + 2; entry + 5 <= end; entry += 5) {
+          const slot = buffer[entry] * 4;
+          const [r, g, b] = toRgb(buffer[entry + 1], buffer[entry + 2], buffer[entry + 3]);
+          table.set([r, g, b, buffer[entry + 4]], slot);
+        }
+        palettes.set(id, table);
       }
-      palettes.set(id, table);
     } else if (type === SEGMENT_OBJECT) {
-      const objectId = buffer.readUInt16BE(start), flags = buffer[start + 3];
-      const length = (buffer[start + 4] << 16) | (buffer[start + 5] << 8) | buffer[start + 6];
-      const chunk = buffer.subarray(start + 7, start + 7 + length);
-      if (flags & 0x80) pending = { objectId, chunks: [chunk] };
-      else if (pending) pending.chunks.push(chunk);
-      if (pending && (flags & 0x40)) {
-        const data = Buffer.concat(pending.chunks);
-        const width = data.length >= 4 ? data.readUInt16BE(0) : 0, height = data.length >= 4 ? data.readUInt16BE(2) : 0;
-        if (width && height && width <= MAX_WIDTH && height <= MAX_HEIGHT) {
-          objects.set(pending.objectId, { width, height, pixels: decodeRun(data.subarray(4), width, height) });
-        } else objects.delete(pending.objectId);
-        pending = null;
+      if (start + 4 <= end) {
+        const objectId = buffer.readUInt16BE(start), flags = buffer[start + 3];
+        if (flags & 0x80) {
+          if (start + 7 <= end) {
+            const length = (buffer[start + 4] << 16) | (buffer[start + 5] << 8) | buffer[start + 6];
+            const chunk = buffer.subarray(start + 7, Math.min(end, start + 7 + length));
+            pending = { objectId, chunks: [chunk], bytes: chunk.length };
+          } else {
+            pending = null;
+          }
+        } else if (pending && pending.objectId === objectId) {
+          const chunk = buffer.subarray(start + 4, end);
+          if (pending.bytes + chunk.length <= MAX_WIDTH * MAX_HEIGHT * 2) {
+            pending.chunks.push(chunk);
+            pending.bytes += chunk.length;
+          } else {
+            pending = null;
+          }
+        }
+        if (pending && (flags & 0x40)) {
+          const data = Buffer.concat(pending.chunks);
+          const width = data.length >= 4 ? data.readUInt16BE(0) : 0, height = data.length >= 4 ? data.readUInt16BE(2) : 0;
+          if (width && height && width <= MAX_WIDTH && height <= MAX_HEIGHT) {
+            objects.set(pending.objectId, { width, height, pixels: decodeRun(data.subarray(4), width, height) });
+          } else objects.delete(pending.objectId);
+          pending = null;
+        }
       }
     } else if (type === SEGMENT_END && presentation) {
       // Objects and windows are replaced, never edited, by the next display set: a
@@ -225,16 +264,29 @@ let sessions = null;
 
 export async function loadSessions() {
   if (!sessions) {
-    const [det, rec, charset] = await Promise.all([
-      ort.InferenceSession.create(DET_MODEL, { intraOpNumThreads: 2 }),
-      ort.InferenceSession.create(REC_MODEL, { intraOpNumThreads: 2 }),
+    const [{ default: ort }, charset] = await Promise.all([
+      import('onnxruntime-node'),
       readFile(CHARSET, 'utf8'),
+    ]);
+    const [det, rec] = await Promise.all([
+      ort.InferenceSession.create(DET_MODEL, { intraOpNumThreads: 1 }),
+      ort.InferenceSession.create(REC_MODEL, { intraOpNumThreads: 1 }),
     ]);
     // Class 0 is the CTC blank and the last class is the word separator, which the
     // published dictionary does not carry: the model has one class more than the file.
-    sessions = { det, rec, characters: ['<blank>', ...JSON.parse(charset), ' '] };
+    sessions = { ort, det, rec, characters: ['<blank>', ...JSON.parse(charset), ' '] };
   }
   return sessions;
+}
+
+export async function releaseSessions() {
+  if (!sessions) return;
+  const current = sessions;
+  sessions = null;
+  await Promise.all([
+    current.det?.release?.().catch(() => {}),
+    current.rec?.release?.().catch(() => {}),
+  ]);
 }
 
 // Text boxes of a coverage image: the detector scores a thin text line on its tight
@@ -244,7 +296,7 @@ async function detectText(sessions, image, { limit = 960, threshold = 0.2, boxTh
   const width = Math.max(32, Math.round(image.width * scale / 32) * 32);
   const height = Math.max(32, Math.round(image.height * scale / 32) * 32);
   const input = resize(image, width, height);
-  const output = await sessions.det.run({ x: new ort.Tensor('float32', tensor(input), [1, 3, height, width]) });
+  const output = await sessions.det.run({ x: new sessions.ort.Tensor('float32', tensor(input), [1, 3, height, width]) });
   const probabilities = output[sessions.det.outputNames[0]].data;
   const [rows, columns] = [output[sessions.det.outputNames[0]].dims[2], output[sessions.det.outputNames[0]].dims[3]];
   const mask = new Uint8Array(rows * columns);
@@ -276,7 +328,7 @@ async function recogniseLine(sessions, image, box) {
   const lineHeight = 48;
   const lineWidth = Math.max(16, Math.ceil((width * lineHeight / height) / 8) * 8);
   const input = resize(crop, lineWidth, lineHeight);
-  const output = await sessions.rec.run({ x: new ort.Tensor('float32', tensor(input, true), [1, 3, lineHeight, lineWidth]) });
+  const output = await sessions.rec.run({ x: new sessions.ort.Tensor('float32', tensor(input, true), [1, 3, lineHeight, lineWidth]) });
   const logits = output[sessions.rec.outputNames[0]];
   const [, steps, classes] = logits.dims;
   let text = '', previous = -1;
@@ -316,33 +368,83 @@ export function cuesFromDisplaySets(displaySets, duration) {
   return cues;
 }
 
-export async function ocrSubtitleTrack(source, ordinal, { temporaryDirectory, duration, onProgress } = {}) {
-  const path = `${temporaryDirectory ?? '/tmp'}/pgs-${ordinal}-${process.pid}.sup`;
-  try {
-    await new Promise((resolve, reject) => {
-      // -copyts keeps the stream's own timestamps: the sup muxer rebases them to zero
-      // otherwise, which would move every cue to the start of the film.
-      execFile(process.env.FFMPEG_PATH || 'ffmpeg', ['-v', 'error', '-y', '-copyts', '-i', source,
-        '-map', `0:s:${ordinal}`, '-c:s', 'copy', '-copyts', path], (error, stdout, stderr) =>
-        error ? reject(new Error(stderr?.trim() || error.message)) : resolve());
+function extractSup(source, ordinal, supPath, { ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg', timeout = FFMPEG_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    // -copyts keeps the stream's own timestamps: the sup muxer rebases them to zero
+    // otherwise, which would move every cue to the start of the film.
+    const child = spawn(ffmpeg, ['-v', 'error', '-y', '-protocol_whitelist', 'file,pipe', '-copyts', '-i', source,
+      '-map', `0:s:${ordinal}`, '-c:s', 'copy', '-copyts', supPath],
+      { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '', expired = false;
+    const timer = setTimeout(() => { expired = true; child.kill('SIGKILL'); }, timeout);
+    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-STDERR_MAX); });
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('close', code => {
+      clearTimeout(timer);
+      if (expired) reject(new Error('Extraction PGS trop longue.'));
+      else if (code === 0) resolve();
+      else reject(new Error(stderr.trim() || `ffmpeg exited with code ${code}`));
     });
-    const sets = parseDisplaySets(await readFile(path));
+  });
+}
+
+export async function runOcrSubtitleTrack(source, ordinal, { temporaryDirectory, duration, onProgress, ffmpeg, timeout } = {}) {
+  const supPath = path.join(temporaryDirectory ?? os.tmpdir(), `pgs-${ordinal}-${process.pid}-${randomUUID()}.sup`);
+  try {
+    await extractSup(source, ordinal, supPath, { ffmpeg, timeout });
+    const sets = parseDisplaySets(await readFile(supPath));
     // One coverage image at a time: built, recognised, dropped. Rendering them all
     // first would hold every bitmap of the film in memory at once.
     const painted = sets.filter(set => set.items.some(item => item.object));
-    const sessions = await loadSessions();
+    const loaded = await loadSessions();
     const recognised = [];
     let done = 0, images = 0;
     for (const set of painted) {
       const image = coverage(set);
       if (image) {
         images++;
-        recognised.push({ time: set.pts / 90000, text: await recogniseImage(sessions, image) });
+        recognised.push({ time: set.pts / 90000, text: await recogniseImage(loaded, image) });
       }
       onProgress?.(++done, painted.length);
     }
     return { cues: cuesFromDisplaySets(recognised, duration), displaySets: sets.length, images };
   } finally {
-    await rm(path, { force: true });
+    await rm(supPath, { force: true });
   }
+}
+
+// Run PGS extraction and ONNX recognition in a dedicated worker thread so live
+// watch rooms keep the main event loop free and ONNX memory exits with the job.
+export function ocrSubtitleTrack(source, ordinal, { temporaryDirectory, duration, onProgress, ffmpeg, timeout } = {}) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./pgs-ocr-worker.js', import.meta.url), {
+      workerData: { source, ordinal, temporaryDirectory, duration, ffmpeg, timeout },
+    });
+    let settled = false, outcome = null, failure = null;
+    worker.on('message', message => {
+      if (message?.type === 'progress') {
+        try { onProgress?.(message.done, message.total); }
+        catch (error) {
+          failure = error;
+          worker.terminate().catch(() => {});
+        }
+      } else if (message?.type === 'result') {
+        outcome = message.value;
+      } else if (message?.type === 'error') {
+        failure = Object.assign(new Error(message.message), message.status ? { status: message.status } : {});
+      }
+    });
+    worker.once('error', error => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+    worker.once('exit', code => {
+      if (settled) return;
+      settled = true;
+      if (failure) reject(failure);
+      else if (outcome) resolve(outcome);
+      else reject(new Error(`Reconnaissance PGS interrompue (code ${code}).`));
+    });
+  });
 }

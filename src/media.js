@@ -335,6 +335,12 @@ export async function addSubtitle(directory, input, { label, language: lang, ind
   return { id, label: quote(label), language: language(lang), filename };
 }
 
+export function maxOf(values) {
+  let max = -Infinity;
+  for (const value of values) if (value > max) max = value;
+  return max;
+}
+
 // Chrome's MSE quota (~40 MB on desktop) must hold two consecutive video
 // segments: once they top ~13 MB the second append stalls the playback. Sizes
 // are measured on the written segments — the average bitrate hides the big ones.
@@ -509,8 +515,8 @@ export async function prepareMovie(store, movie, audioIndices, subtitleIndices, 
   for (const track of consumedExternal) await unlink(path.join(store.directory(movie.id), track.filename)).catch(() => {});
   return { generation, audio: preparedAudio, subtitles, renditions, duration: movie.probe.duration, preparedBytes: bytes,
     externalTracks: external.filter(track => track.kind !== 'subtitle'),
-    maxSegmentSeconds: Math.max(...durations),
-    maxSegmentBytes: videoSegments.length ? Math.max(...videoSegments) : null,
+    maxSegmentSeconds: maxOf(durations),
+    maxSegmentBytes: videoSegments.length ? maxOf(videoSegments) : null,
     bufferRisk: assessBufferRisk(videoSegments, durations) };
   } catch (error) {
     // A generation is never served before it is complete. Remove only this fresh UUID directory.
