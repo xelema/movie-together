@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { codecPlayable, pinSubtitleModes, releaseSubtitlePlaceholders, SUBTITLE_PLACEHOLDER, HlsJsBackend, nativeHls, supportsMime, floorForwardBuffer } from '../public/backends.js';
+import { codecPlayable, pinSubtitleModes, releaseSubtitlePlaceholders, SUBTITLE_PLACEHOLDER, HlsJsBackend, nativeHls, supportsMime, floorForwardBuffer, isMobileDevice } from '../public/backends.js';
 
 // The adapter watches the media element for the subtitle <track> nodes hls.js
 // appends itself; node has no MutationObserver, and these stubs no DOM to watch.
@@ -283,5 +283,58 @@ test('a healthy stretch restores the fatal-error recovery budget', () => {
     backend.destroy();
   } finally {
     restore(); saved === undefined ? delete globalThis.window : globalThis.window = saved;
+  }
+});
+
+test('unknown deviceMemory caps the reserve to 128 MB on mobile devices', () => {
+  const MB = 1024 ** 2;
+  const restoreObserver = stubMutationObserver();
+  const savedWindow = globalThis.window;
+  const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const savedMatchMedia = Object.getOwnPropertyDescriptor(globalThis, 'matchMedia');
+  const savedScreen = Object.getOwnPropertyDescriptor(globalThis, 'screen');
+  const define = (key, value) => Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  const createHls = () => {
+    const hls = fakeHls().hls;
+    const Hls = class { constructor() { return hls; } };
+    Hls.DefaultConfig = { loader: class {} };
+    Hls.Events = { FRAG_BUFFERED: 'fb', MANIFEST_PARSED: 'mp', AUDIO_TRACKS_UPDATED: 'au', SUBTITLE_TRACKS_UPDATED: 'su', ERROR: 'err' };
+    Hls.ErrorTypes = { MEDIA_ERROR: 'media', NETWORK_ERROR: 'network' };
+    return Hls;
+  };
+  try {
+    // Desktop without deviceMemory keeps the 384 MB default.
+    define('navigator', {});
+    define('matchMedia', () => ({ matches: false }));
+    define('screen', { width: 1920, height: 1080 });
+    globalThis.window = { Hls: createHls() };
+    assert.equal(isMobileDevice(), false);
+    const desktop = new HlsJsBackend({ querySelectorAll: () => [] }, 'u');
+    assert.equal(desktop.reserve.budget, 384 * MB);
+    desktop.destroy();
+    // Coarse pointer (phone/tablet/TV without deviceMemory) caps to 128 MB.
+    define('matchMedia', query => ({ matches: query === '(pointer: coarse)' }));
+    assert.equal(isMobileDevice(), true);
+    const coarse = new HlsJsBackend({ querySelectorAll: () => [] }, 'u');
+    assert.equal(coarse.reserve.budget, 128 * MB);
+    coarse.destroy();
+    // Small screen also caps to 128 MB even without coarse pointer match.
+    define('matchMedia', () => ({ matches: false }));
+    define('screen', { width: 390, height: 844 });
+    assert.equal(isMobileDevice(), true);
+    const phone = new HlsJsBackend({ querySelectorAll: () => [] }, 'u');
+    assert.equal(phone.reserve.budget, 128 * MB);
+    phone.destroy();
+    // Known deviceMemory still governs the budget on mobile devices.
+    define('navigator', { deviceMemory: 8 });
+    const highMem = new HlsJsBackend({ querySelectorAll: () => [] }, 'u');
+    assert.equal(highMem.reserve.budget, 768 * MB);
+    highMem.destroy();
+  } finally {
+    restoreObserver();
+    savedWindow === undefined ? delete globalThis.window : globalThis.window = savedWindow;
+    savedNavigator ? Object.defineProperty(globalThis, 'navigator', savedNavigator) : delete globalThis.navigator;
+    savedMatchMedia ? Object.defineProperty(globalThis, 'matchMedia', savedMatchMedia) : delete globalThis.matchMedia;
+    savedScreen ? Object.defineProperty(globalThis, 'screen', savedScreen) : delete globalThis.screen;
   }
 });

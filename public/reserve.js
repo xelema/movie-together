@@ -15,7 +15,7 @@ const reserved = frag => KINDS.includes(frag?.type) && Number.isInteger(frag.sn)
 
 // ponytail: mémoire seulement, plafond fixe par taille d'appareil. Passer par
 // Cache Storage ou OPFS si une réserve de dizaines de minutes devient utile.
-export const reserveBudget = memoryGb => memoryGb === undefined ? 384 * MB
+export const reserveBudget = (memoryGb, mobile = false) => memoryGb === undefined ? (mobile ? 128 : 384) * MB
   : memoryGb >= 8 ? 768 * MB : memoryGb >= 4 ? 384 * MB : memoryGb >= 2 ? 96 * MB : 0;
 
 export const fetchBytes = (url, signal) =>
@@ -31,6 +31,7 @@ export class Reserve {
     this.anchors = {};
     this.urgent = 0;
     this.pausedUntil = 0;
+    this.retryTimer = null;
     this.hits = 0; this.misses = 0;
   }
 
@@ -111,7 +112,7 @@ export class Reserve {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     const entry = { frag: { url, sn, level, start, duration, type }, bytes: 0, data: null,
-      timing: { start: this.now() }, abort: () => controller.abort() };
+      timing: { start: this.now() }, abort: () => { clearTimeout(timer); controller.abort(); } };
     entry.promise = this.fetch(url, controller.signal).finally(() => clearTimeout(timer)).then(data => {
       Object.assign(entry, { data, bytes: data.byteLength, abort: null });
       entry.timing.first = entry.timing.end = this.now();
@@ -119,13 +120,21 @@ export class Reserve {
     });
     entry.promise.catch(error => {
       if (this.entries.get(url) === entry) this.entries.delete(url);
-      if (error?.name !== 'AbortError') this.pausedUntil = this.now() + RETRY_AFTER_ERROR_MS;
+      if (error?.name !== 'AbortError') {
+        this.pausedUntil = this.now() + RETRY_AFTER_ERROR_MS;
+        clearTimeout(this.retryTimer);
+        if (!this.destroyed) {
+          this.retryTimer = setTimeout(() => { this.retryTimer = null; this.pausedUntil = 0; this.refill(); }, RETRY_AFTER_ERROR_MS);
+          this.retryTimer.unref?.();
+        }
+      }
     }).finally(() => this.refill());
     this.entries.set(url, entry);
   }
 
   destroy() {
     this.destroyed = true;
+    clearTimeout(this.retryTimer); this.retryTimer = null;
     for (const entry of this.entries.values()) entry.abort?.();
     this.entries.clear();
   }
@@ -136,24 +145,31 @@ export class Reserve {
 export function reserveLoader(Base, reserve, onTake) {
   return class ReserveLoader extends Base {
     load(context, config, callbacks) {
+      if (this.stats) this.stats.aborted = false;
+      clearTimeout(this.timer); this.timer = null;
+      this.activeEntry = null; this.served = null; this.release = null;
       const frag = context.frag;
       const whole = !context.rangeEnd;
       const entry = whole && reserved(frag) ? reserve.take(frag) : null;
       if (whole && reserved(frag)) onTake?.(frag, entry);
       if (!entry) return this.direct(context, config, callbacks);
-      this.context = context; this.served = callbacks;
+      this.context = context; this.served = callbacks; this.activeEntry = entry;
       // hls.js times its own loads out: a pending fragment gets the same limit,
       // then the stock loader takes over with hls.js's retry policy.
       const limit = config?.loadPolicy?.maxLoadTimeMs;
-      const timer = !entry.data && limit && setTimeout(() => entry.abort?.(), limit);
+      const timer = !entry.data && limit ? setTimeout(() => entry.abort?.(), limit) : null;
+      this.timer = timer;
       entry.promise.then(ready => {
-        clearTimeout(timer);
+        if (this.timer === timer) { clearTimeout(timer); this.timer = null; }
+        if (this.activeEntry === entry) this.activeEntry = null;
         if (this.stats.aborted || this.served !== callbacks) return;
+        this.served = null;
         Object.assign(this.stats.loading, ready.timing);
         this.stats.loaded = this.stats.total = ready.bytes;
         callbacks.onSuccess({ url: context.url, data: ready.data, code: 200 }, this.stats, context, null);
       }, () => {
-        clearTimeout(timer);
+        if (this.timer === timer) { clearTimeout(timer); this.timer = null; }
+        if (this.activeEntry === entry) this.activeEntry = null;
         if (this.stats.aborted || this.served !== callbacks) return;
         this.served = null;
         this.direct(context, config, callbacks);
@@ -170,15 +186,26 @@ export function reserveLoader(Base, reserve, onTake) {
     }
 
     abort() {
-      this.release?.();
-      if (!this.served) return super.abort();
+      this.release?.(); this.release = null;
+      clearTimeout(this.timer); this.timer = null;
+      const entry = this.activeEntry; this.activeEntry = null;
+      if (!this.served) {
+        entry?.abort?.();
+        return super.abort();
+      }
+      const callbacks = this.served; this.served = null;
       this.stats.aborted = true;
-      this.served.onAbort?.(this.stats, this.context, null);
+      entry?.abort?.();
+      callbacks.onAbort?.(this.stats, this.context, null);
     }
 
     destroy() {
-      this.release?.();
-      this.stats.aborted = true;
+      this.release?.(); this.release = null;
+      clearTimeout(this.timer); this.timer = null;
+      const entry = this.activeEntry; this.activeEntry = null;
+      this.served = null;
+      if (this.stats) this.stats.aborted = true;
+      entry?.abort?.();
       super.destroy();
     }
   };

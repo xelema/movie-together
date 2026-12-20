@@ -94,6 +94,17 @@ export function floorForwardBuffer(config, floor) {
   config.maxMaxBufferLength = value;
 }
 
+// Phones and TVs without navigator.deviceMemory (Firefox, Safari) still need a
+// tighter in-memory reserve cap to avoid OOM kills alongside MSE and WebGL.
+export function isMobileDevice() {
+  if (globalThis.navigator?.userAgentData?.mobile) return true;
+  const mq = globalThis.window?.matchMedia ?? globalThis.matchMedia;
+  if (mq?.('(pointer: coarse)')?.matches) return true;
+  const scr = globalThis.window?.screen ?? globalThis.screen;
+  const minSide = Number.isFinite(scr?.width) && Number.isFinite(scr?.height) ? Math.min(scr.width, scr.height) : 0;
+  return minSide > 0 && minSide < 768;
+}
+
 export class HlsJsBackend {
   // Bounded recovery happens inside the adapter; the media element's own error
   // event must not short-circuit it.
@@ -107,7 +118,7 @@ export class HlsJsBackend {
     const emit = (type, fields) => { try { onEvent?.(type, fields); } catch { } };
     const Loader = window.Hls.DefaultConfig?.loader;
     const off = (() => { try { return localStorage.movieReserve === 'off'; } catch { return false; } })();
-    const budget = off ? 0 : reserveBudget(globalThis.navigator?.deviceMemory);
+    const budget = off ? 0 : reserveBudget(globalThis.navigator?.deviceMemory, isMobileDevice());
     this.reserve = Loader && budget ? new Reserve({ budget, fragments: (type, level) =>
       (type === 'main' ? this.hls.levels : this.hls.audioTracks)?.[level]?.details?.fragments }) : null;
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
