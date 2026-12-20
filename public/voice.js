@@ -88,26 +88,26 @@ export function attachVoice({ mic, local, supertitle, player, t, label, onEvent 
   const stopCapture = () => {
     clearTimeout(listenTimer);
     spectrumOff();
-    // Les noeuds ne sont branchés qu'à l'accord : une déconnexion sans lien
-    // lève InvalidAccessError sur certains moteurs.
+    // Nodes are only connected after server grant, so disconnecting early can throw on some engines.
     try { worklet?.disconnect(); source?.disconnect(); analyser?.disconnect(); } catch {}
     worklet = source = analyser = null;
-    // Le flux reste ouvert pour éviter de redemander la permission, mais
-    // muet en dehors de l'écoute : aucun échantillon ne peut circuler.
-    stream?.getAudioTracks().forEach(track => { track.enabled = false; });
+    // Stop every track so mic hardware releases, Bluetooth returns to A2DP stereo, and the OS indicator turns off.
+    if (stream) {
+      for (const track of stream.getTracks()) { track.enabled = false; track.stop(); }
+      stream = null;
+    }
     if (audioContext) { audioContext.close().catch(() => {}); audioContext = null; }
   };
   const fail = text => {
     utterance = null;
-    // Une prise armée mais non branchée (starting) est démontée aussi : le
-    // graphe est libéré et la piste rendue muette. Fermer le contexte peut
-    // faire échouer un armement encore en vol. Son erreur, plus tardive,
-    // n'écrase pas celle affichée ici.
-    if (state === 'listening' || state === 'starting') stopCapture();
+    // Tear down armed or active capture and invalidate any in-flight permission prompt.
+    if (state === 'listening' || state === 'starting') {
+      armSeq++;
+      stopCapture();
+    }
     clearTimeout(watchdog);
     setState(text ? 'error' : 'idle');
-    // Les erreurs locales s'effacent comme les resultats : meme fenetre,
-    // meme minuteur, sans jamais emporter la carte qui les remplace.
+    // Local errors clear on the same window as results without eating a newer card.
     if (text) { delete local.dataset.kind; show(local, text, RESULT_MS); }
   };
   const abort = text => {
@@ -139,9 +139,11 @@ export function attachVoice({ mic, local, supertitle, player, t, label, onEvent 
       stream.getAudioTracks().forEach(track => { track.enabled = false; });
       if (!worklet) {
         await audioContext.audioWorklet.addModule('/voice-worklet.js');
-        // Un armement périmé ne branche rien : la prise plus récente reconstruit
-        // ses propres noeuds au prochain appui.
-        if (stale()) return false;
+        if (stale()) {
+          granted.getTracks().forEach(track => track.stop());
+          if (stream === granted) stream = null;
+          return false;
+        }
         source = audioContext.createMediaStreamSource(stream);
         worklet = new AudioWorkletNode(audioContext, 'voice-pcm');
         // L'analyseur observe la source sans sortie pour le spectrogramme. Un
@@ -162,12 +164,12 @@ export function attachVoice({ mic, local, supertitle, player, t, label, onEvent 
       }
       return true;
     } catch (error) {
+      if (stale()) return false;
       emit({ state: 'error', err: error.name, ms: since() });
-      // Un armement partiel est démonté : piste muette, contexte libéré, le
-      // flux garde la permission pour l'essai suivant.
       stopCapture();
-      // Un refus déjà affiché (occupé, quota…) prime une panne matérielle tardive.
+      // Keep an existing server refusal visible instead of replacing it with a late hardware error.
       if (state !== 'error') {
+        delete local.dataset.kind;
         show(local, error.name === 'NotAllowedError'
           ? t('Micro refusé.', '마이크 사용이 거부되었습니다.', 'Quyền micro bị từ chối.')
           : t('Micro indisponible.', '마이크를 사용할 수 없습니다.', 'Micro không khả dụng.'), RESULT_MS);
@@ -184,30 +186,32 @@ export function attachVoice({ mic, local, supertitle, player, t, label, onEvent 
     clearTimeout(watchdog);
     watchdog = setTimeout(() => abort(t('La traduction a expiré.', '번역 시간이 초과되었습니다.', 'Bản dịch đã hết thời gian.')), PROCESS_GRACE_MS);
   };
-  const tap = () => {
+  const tap = async () => {
     if (state === 'listening') return stopSpeaking();
     if (state !== 'idle' && state !== 'error') return;
-    hardware = beginCapture(++armSeq);
+    // Capture the interface language at tap time so the server fixes the direction.
+    const lang = language();
+    const seq = ++armSeq;
     tapAt = performance.now();
     sent.frames = 0; sent.bytes = 0; sent.refused = 0;
-    // La langue d'interface au moment de l'appui fixe le sens de la prise :
-    // le serveur la fige, un changement de langue en cours d'écoute n'y
-    // touche pas.
-    player.send({ type: 'voice', action: 'start', lang: language() });
     setState('starting');
+    // Acquire the mic inside the user gesture before sending start so permission prompts
+    // do not burn the server listening window.
+    hardware = beginCapture(seq);
+    const armed = await hardware;
+    if (!armed || seq !== armSeq || state !== 'starting') return;
+    player.send({ type: 'voice', action: 'start', lang });
   };
   const message = async event => {
     if (!event) return abort();
     if (event.state === 'started') {
-      // Une prise accordée sans demande en cours est refermée tout de suite.
+      // Close any server grant that no longer matches an active start request.
       if (state !== 'starting') return player.send({ type: 'voice', action: 'cancel' });
       utterance = event.utterance;
       local.hidden = true;
       delete local.dataset.kind;
-      // L'état a pu changer pendant l'armement du micro : une fermeture ou un
-      // échec arrivé entre-temps rend la prise morte, on la referme côté serveur.
       const armed = state === 'starting' && await hardware;
-      if (!armed || state !== 'starting') {
+      if (!armed || state !== 'starting' || !stream || !source || !worklet) {
         player.send({ type: 'voice', action: 'cancel' });
         utterance = null;
         return;
