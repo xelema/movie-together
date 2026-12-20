@@ -29,8 +29,8 @@ vec3 linearize(vec3 v, int transfer) {
 }
 `;
 
-// Feature map pour le contrast recovery : I (IPT, encodee PQ) pleine
-// resolution, sous-echantillonnee ensuite vers dst/3.5.
+// Feature map pour le contrast recovery : I (IPT, encodee PQ) demi-resolution,
+// sous-echantillonnee ensuite vers dst/3.5.
 const featureFragment = `#version 300 es
 precision highp float;
 uniform sampler2D picture;
@@ -79,11 +79,8 @@ const mat3 LMS2IPT = mat3(0.4000, 4.4550, 0.8056, 0.4000, -4.8510, 0.3572, 0.200
 const mat3 IPT2LMS = mat3(1.0, 1.0, 1.0, 0.0975689, -0.1138760, 0.0326151, 0.205226, 0.133217, -0.676887);
 
 float toneMap(float x) {
-  float fi = clamp((x - inputMin) / inputRange, 0., 1.) * 255.;
-  float i0 = floor(fi), f = fi - i0;
-  float a = texelFetch(toneLut, ivec2(int(i0), 0), 0).r;
-  float b = texelFetch(toneLut, ivec2(min(int(i0) + 1, 255), 0), 0).r;
-  return mix(a, b, f);
+  float t = clamp((x - inputMin) / inputRange, 0., 1.);
+  return texture(toneLut, vec2((t * 255. + .5) / 256., .5)).r;
 }
 
 // Interpolation bicubique de la feature map basse resolution (4 taps
@@ -112,21 +109,9 @@ vec3 recover(vec3 ipt, vec2 dims) {
 }
 
 // LUT 3D ICh : I et C bornes, h cyclique (les noeuds 0 et 255 partagent la teinte).
-vec3 gamutFetch(ivec3 c) {
-  c.x = clamp(c.x, 0, 47); c.y = clamp(c.y, 0, 31);
-  int h = c.z % 255; if (h < 0) h += 255;
-  return texelFetch(gamutLut, ivec3(c.x, c.y, h), 0).rgb;
-}
 vec3 gamutSample(vec3 idx) {
-  idx.xy = clamp(idx.xy, 0., 1.);
-  vec3 f = idx * vec3(47., 31., 255.);
-  ivec3 i0 = ivec3(floor(f));
-  vec3 t = f - floor(f);
-  vec3 c00 = mix(gamutFetch(i0), gamutFetch(i0 + ivec3(1, 0, 0)), t.x);
-  vec3 c10 = mix(gamutFetch(i0 + ivec3(0, 1, 0)), gamutFetch(i0 + ivec3(1, 1, 0)), t.x);
-  vec3 c01 = mix(gamutFetch(i0 + ivec3(0, 0, 1)), gamutFetch(i0 + ivec3(1, 0, 1)), t.x);
-  vec3 c11 = mix(gamutFetch(i0 + ivec3(0, 1, 1)), gamutFetch(i0 + ivec3(1, 1, 1)), t.x);
-  return mix(mix(c00, c10, t.y), mix(c01, c11, t.y), t.z);
+  vec3 coord = (vec3(clamp(idx.xy, 0., 1.), fract(idx.z)) * vec3(47., 31., 255.) + .5) / vec3(48., 32., 256.);
+  return texture(gamutLut, coord).rgb;
 }
 
 void main() {
@@ -140,7 +125,7 @@ void main() {
   // Hull rescale : evite la sursaturation quand I monte, desature quand il descend.
   vec2 hull = vec2(iOrig, ipt.x);
   hull = ((hull - 6.) * hull + 9.) * hull;
-  ipt.yz *= min(iOrig / ipt.x, hull.y / hull.x);
+  ipt.yz *= min(iOrig / max(ipt.x, 1e-6), hull.y / max(hull.x, 1e-6));
   if (gamutOn > 0.) {
     vec3 idx = vec3((ipt.x - gamutMin) * gamutInvRange, 2. * length(ipt.yz), .15915494 * atan(ipt.z, ipt.y) + .5);
     ipt = gamutSample(idx);
@@ -245,39 +230,161 @@ const ipt2lms = v => [v[0] + .0975689 * v[1] + .205226 * v[2],
 const rgb2ipt = (rgb, rgb2lms) => { const l = mv3(rgb2lms, rgb).map(pqOetf); return [.4 * l[0] + .4 * l[1] + .2 * l[2], 4.455 * l[0] - 4.851 * l[1] + .396 * l[2], .8056 * l[0] + .3572 * l[1] - 1.1628 * l[2]]; };
 const ipt2rgb = (ipt, lms2rgb) => mv3(lms2rgb, ipt2lms(ipt).map(pqDecode));
 
+// Tables cubiques precalculees pour PQ EOTF et OETF : accelerent gamutLut
+// sans perdre en precision par rapport a Math.pow (< 1e-6 sur toute la LUT).
+const PQ_SEGMENTS = 1024;
+const OETF_MAX_U = 1.25;
+const OETF_INV_SCALE = PQ_SEGMENTS / OETF_MAX_U;
+const OETF_MIN_U = OETF_MAX_U / PQ_SEGMENTS;
+let pqDecCoeff = null;
+let pqOetfCoeff = null;
+
+function fillCubicTable(raw, coeff) {
+  for (let i = 0; i < PQ_SEGMENTS; i++) {
+    const o = i << 2;
+    if (i > 0 && i < PQ_SEGMENTS - 1) {
+      const ym = raw[i - 1], y0 = raw[i], y1 = raw[i + 1], y2 = raw[i + 2];
+      coeff[o] = -0.5 * ym + 1.5 * y0 - 1.5 * y1 + 0.5 * y2;
+      coeff[o + 1] = ym - 2.5 * y0 + 2 * y1 - 0.5 * y2;
+      coeff[o + 2] = -0.5 * ym + 0.5 * y1;
+      coeff[o + 3] = y0;
+    } else if (i === 0) {
+      const y0 = raw[0], y1 = raw[1], y2 = raw[2], y3 = raw[3];
+      const d1 = y1 - y0, d2 = y2 - y1, d3 = y3 - y2;
+      const dd1 = (d2 - d1) * 0.5, dd2 = (d3 - d2) * 0.5, ddd = (dd2 - dd1) / 3;
+      coeff[o] = ddd;
+      coeff[o + 1] = dd1 - 3 * ddd;
+      coeff[o + 2] = d1 - dd1 + 2 * ddd;
+      coeff[o + 3] = y0;
+    } else {
+      const j = PQ_SEGMENTS - 3;
+      const y0 = raw[j], y1 = raw[j + 1], y2 = raw[j + 2], y3 = raw[j + 3];
+      const d1 = y1 - y0, d2 = y2 - y1, d3 = y3 - y2;
+      const dd1 = (d2 - d1) * 0.5, dd2 = (d3 - d2) * 0.5, ddd = (dd2 - dd1) / 3;
+      const A = ddd, B = dd1 - 3 * ddd, C = d1 - dd1 + 2 * ddd, D = y0;
+      coeff[o] = A;
+      coeff[o + 1] = 6 * A + B;
+      coeff[o + 2] = 12 * A + 4 * B + C;
+      coeff[o + 3] = 8 * A + 4 * B + 2 * C + D;
+    }
+  }
+}
+
+function initPqTables() {
+  if (pqDecCoeff) return;
+  const decRaw = new Float64Array(PQ_SEGMENTS + 1);
+  const oetfRaw = new Float64Array(PQ_SEGMENTS + 1);
+  for (let i = 0; i <= PQ_SEGMENTS; i++) {
+    const f = i / PQ_SEGMENTS;
+    decRaw[i] = pqDecode(f);
+    const u = f * OETF_MAX_U, u2 = u * u, u4 = u2 * u2;
+    oetfRaw[i] = pqOetf(u4 * u4);
+  }
+  pqDecCoeff = new Float64Array(PQ_SEGMENTS * 4);
+  pqOetfCoeff = new Float64Array(PQ_SEGMENTS * 4);
+  fillCubicTable(decRaw, pqDecCoeff);
+  fillCubicTable(oetfRaw, pqOetfCoeff);
+}
+
+function fastPqDecode(v) {
+  if (v <= 0) return 0;
+  if (v >= 1) return 1;
+  const f = v * PQ_SEGMENTS, i = f | 0, t = f - i, o = i << 2;
+  return ((pqDecCoeff[o] * t + pqDecCoeff[o + 1]) * t + pqDecCoeff[o + 2]) * t + pqDecCoeff[o + 3];
+}
+
+function fastPqOetf(x) {
+  if (x <= 0) return 0;
+  const u = Math.sqrt(Math.sqrt(Math.sqrt(x)));
+  if (u >= OETF_MAX_U || u < OETF_MIN_U) return pqOetf(x);
+  const f = u * OETF_INV_SCALE, i = f | 0, t = f - i, o = i << 2;
+  return ((pqOetfCoeff[o] * t + pqOetfCoeff[o + 1]) * t + pqOetfCoeff[o + 2]) * t + pqOetfCoeff[o + 3];
+}
+
+function float32ToFloat16(src) {
+  const u32 = new Uint32Array(src.buffer, src.byteOffset, src.length);
+  const out = new Uint16Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    const bits = u32[i];
+    const sign = (bits >>> 16) & 0x8000;
+    const exp = (bits >>> 23) & 0xff;
+    const mant = bits & 0x7fffff;
+    if (exp === 0xff) {
+      out[i] = sign | 0x7c00 | (mant ? 0x0200 | (mant >>> 13) : 0);
+    } else if (exp > 142) {
+      out[i] = sign | 0x7c00;
+    } else if (exp < 113) {
+      if (exp < 102) out[i] = sign;
+      else {
+        const shift = 126 - exp;
+        const m = mant | 0x800000;
+        out[i] = sign | ((m + (1 << (shift - 1)) - 1 + ((m >>> shift) & 1)) >>> shift);
+      }
+    } else {
+      const hExp = exp - 112;
+      const rounded = mant + 0x0fff + ((mant >>> 13) & 1);
+      out[i] = rounded & 0x800000 ? sign | ((hExp + 1) << 10) : sign | (hExp << 10) | (rounded >>> 13);
+    }
+  }
+  return out;
+}
+
 // pl_gamut_map_generate « perceptual » : pour chaque noeud ICh, pics de gamut
 // src/dst a cette teinte, mapping bidirectionnel protege par smoothstep
 // (deadzone 0.30, strength 0.80), puis softclip mobius par canal RGB (genou
 // 0.70). Les pics ne dependent que de la teinte : precalcules par tranche de h.
 function gamutLut({ srcRgb2lms, srcLms2rgb, dstRgb2lms, dstLms2rgb }, minLuma, maxLuma) {
-  const [NI, NC, NH] = [48, 32, 256], maxDelta = 5e-5;
+  initPqTables();
+  const NI = 48, NC = 32, NH = 256, maxDelta = 5e-5;
   const minRgb = pqDecode(minLuma) - 1e-6, maxRgb = pqDecode(maxLuma) + 1e-6;
-  const ingamut = (ipt, lms2rgb) => {
-    const lp = ipt2lms(ipt);
-    if (lp.some(v => v < minLuma || v > maxLuma)) return false;
-    return mv3(lms2rgb, lp.map(pqDecode)).every(v => v >= minRgb && v <= maxRgb);
+  const [s0, s1, s2, s3, s4, s5, s6, s7, s8] = srcLms2rgb;
+  const [d0, d1, d2, d3, d4, d5, d6, d7, d8] = dstLms2rgb;
+  const [r0, r1, r2, r3, r4, r5, r6, r7, r8] = dstRgb2lms;
+  const [sd0, sd1, sd2, sd3, sd4, sd5, sd6, sd7, sd8] = mul3(dstRgb2lms, srcLms2rgb);
+
+  const ingamut = (I, P, T, m0, m1, m2, m3, m4, m5, m6, m7, m8) => {
+    const l0 = I + .0975689 * P + .205226 * T;
+    if (l0 < minLuma || l0 > maxLuma) return false;
+    const l1 = I - .113876 * P + .133217 * T;
+    if (l1 < minLuma || l1 > maxLuma) return false;
+    const l2 = I + .0326151 * P - .676887 * T;
+    if (l2 < minLuma || l2 > maxLuma) return false;
+    const p0 = fastPqDecode(l0), p1 = fastPqDecode(l1), p2 = fastPqDecode(l2);
+    const v0 = m0 * p0 + m1 * p1 + m2 * p2;
+    if (v0 < minRgb || v0 > maxRgb) return false;
+    const v1 = m3 * p0 + m4 * p1 + m5 * p2;
+    if (v1 < minRgb || v1 > maxRgb) return false;
+    const v2 = m6 * p0 + m7 * p1 + m8 * p2;
+    return v2 >= minRgb && v2 <= maxRgb;
   };
-  const desat = (I, h, Cmin, Cmax, lms2rgb) => {
-    if (I <= minLuma) return { I: minLuma, C: 0, h };
-    if (I >= maxLuma) return { I: maxLuma, C: 0, h };
+  const desatC = (I, cosH, sinH, Cmin, Cmax, m0, m1, m2, m3, m4, m5, m6, m7, m8) => {
+    if (I <= minLuma || I >= maxLuma) return 0;
     const maxDI = I * maxDelta;
-    let C = (Cmin + Cmax) / 2;
+    let C = (Cmin + Cmax) * .5;
     while (Cmax - Cmin > maxDI) {
-      if (ingamut([I, C * Math.cos(h), C * Math.sin(h)], lms2rgb)) Cmin = C; else Cmax = C;
-      C = (Cmin + Cmax) / 2;
+      if (ingamut(I, C * cosH, C * sinH, m0, m1, m2, m3, m4, m5, m6, m7, m8)) Cmin = C; else Cmax = C;
+      C = (Cmin + Cmax) * .5;
     }
-    return { I, C, h };
+    return C;
   };
-  const saturate = (h, lms2rgb) => {
+  const saturateC = (cosH, sinH, m0, m1, m2, m3, m4, m5, m6, m7, m8) => {
     const phi = .6180339887498948, phi2 = .38196601125010515;
-    let de = maxLuma - minLuma, lo = { I: minLuma, C: 0 }, hi = { C: 0 };
-    let a = desat(minLuma + phi2 * de, h, 0, .5, lms2rgb), b = desat(minLuma + phi * de, h, 0, .5, lms2rgb);
+    let de = maxLuma - minLuma, loI = minLuma, loC = 0, hiC = 0;
+    let aI = minLuma + phi2 * de, aC = desatC(aI, cosH, sinH, 0, .5, m0, m1, m2, m3, m4, m5, m6, m7, m8);
+    let bI = minLuma + phi * de, bC = desatC(bI, cosH, sinH, 0, .5, m0, m1, m2, m3, m4, m5, m6, m7, m8);
     while (de > maxDelta) {
       de *= phi;
-      if (a.C > b.C) { hi = b; b = a; a = desat(lo.I + phi2 * de, h, Math.max(lo.C - maxDelta, 0), .5, lms2rgb); }
-      else { lo = a; a = b; b = desat(lo.I + phi * de, h, Math.max(hi.C - maxDelta, 0), .5, lms2rgb); }
+      if (aC > bC) {
+        hiC = bC; bI = aI; bC = aC;
+        aI = loI + phi2 * de;
+        aC = desatC(aI, cosH, sinH, Math.max(loC - maxDelta, 0), .5, m0, m1, m2, m3, m4, m5, m6, m7, m8);
+      } else {
+        loI = aI; loC = aC; aI = bI; aC = bC;
+        bI = loI + phi * de;
+        bC = desatC(bI, cosH, sinH, Math.max(hiC - maxDelta, 0), .5, m0, m1, m2, m3, m4, m5, m6, m7, m8);
+      }
     }
-    return a.C > b.C ? a : b;
+    return aC > bC ? aC : bC;
   };
   const softclip = (value, source, target) => {
     if (target <= 0) return 0;
@@ -287,54 +394,123 @@ function gamutLut({ srcRgb2lms, srcLms2rgb, dstRgb2lms, dstLms2rgb }, minLuma, m
     const b = (j * j - 2 * j * peak + peak) / Math.max(1e-6, peak - 1);
     return (b * b + 2 * b * j + j * j) / (b - a) * (x + a) / (x + b) * target;
   };
-  const peaks = [];
-  for (let ih = 0; ih < NH; ih++) {
-    const h = mix(-Math.PI, Math.PI, ih / (NH - 1));
-    peaks.push({ src: saturate(h, srcLms2rgb), dst: saturate(h, dstLms2rgb) });
-  }
+
   const lut = new Float32Array(NI * NC * NH * 4);
+  const Is = new Float64Array(NI), Cs = new Float64Array(NC);
+  for (let iI = 0; iI < NI; iI++) Is[iI] = mix(minLuma, maxLuma, iI / (NI - 1));
+  for (let iC = 0; iC < NC; iC++) Cs[iC] = .5 * iC / (NC - 1);
+
+  const sliceStride = NI * NC * 4;
   let o = 0;
-  for (let ih = 0; ih < NH; ih++) for (let iC = 0; iC < NC; iC++) for (let iI = 0; iI < NI; iI++) {
-    const h = mix(-Math.PI, Math.PI, ih / (NH - 1)), C = .5 * iC / (NC - 1), I = mix(minLuma, maxLuma, iI / (NI - 1));
-    let ipt = [I, C * Math.cos(h), C * Math.sin(h)];
-    const maxC = Math.max(peaks[ih].src.C, peaks[ih].dst.C);
-    const k = sstep(.3, 1, C / Math.max(maxC, 1e-6)) * .8;
-    if (k > 0) {
-      const mapped = rgb2ipt(ipt2rgb(ipt, srcLms2rgb), dstRgb2lms);
-      ipt = ipt.map((v, i) => mix(v, mapped[i], k));
+  for (let ih = 0; ih < NH - 1; ih++) {
+    const h = mix(-Math.PI, Math.PI, ih / (NH - 1));
+    const cosH = Math.cos(h), sinH = Math.sin(h);
+    const srcC = saturateC(cosH, sinH, s0, s1, s2, s3, s4, s5, s6, s7, s8);
+    const dstC = saturateC(cosH, sinH, d0, d1, d2, d3, d4, d5, d6, d7, d8);
+    const invMaxC = 1 / Math.max(srcC > dstC ? srcC : dstC, 1e-6);
+    for (let iC = 0; iC < NC; iC++) {
+      const C = Cs[iC];
+      const P0 = C * cosH, T0 = C * sinH;
+      const k = sstep(.3, 1, C * invMaxC) * .8;
+      for (let iI = 0; iI < NI; iI++) {
+        let I = Is[iI], P = P0, T = T0;
+        if (k > 0) {
+          const sl0 = fastPqDecode(I + .0975689 * P + .205226 * T);
+          const sl1 = fastPqDecode(I - .113876 * P + .133217 * T);
+          const sl2 = fastPqDecode(I + .0326151 * P - .676887 * T);
+          const ml0 = fastPqOetf(sd0 * sl0 + sd1 * sl1 + sd2 * sl2);
+          const ml1 = fastPqOetf(sd3 * sl0 + sd4 * sl1 + sd5 * sl2);
+          const ml2 = fastPqOetf(sd6 * sl0 + sd7 * sl1 + sd8 * sl2);
+          I += ((.4 * ml0 + .4 * ml1 + .2 * ml2) - I) * k;
+          P += ((4.455 * ml0 - 4.851 * ml1 + .396 * ml2) - P) * k;
+          T += ((.8056 * ml0 + .3572 * ml1 - 1.1628 * ml2) - T) * k;
+        }
+        const dl0 = I + .0975689 * P + .205226 * T;
+        const dl1 = I - .113876 * P + .133217 * T;
+        const dl2 = I + .0326151 * P - .676887 * T;
+        const p0 = fastPqDecode(dl0), p1 = fastPqDecode(dl1), p2 = fastPqDecode(dl2);
+        let vr = d0 * p0 + d1 * p1 + d2 * p2;
+        let vg = d3 * p0 + d4 * p1 + d5 * p2;
+        let vb = d6 * p0 + d7 * p1 + d8 * p2;
+        const maxRGB = vr > vg ? (vr > vb ? vr : vb) : (vg > vb ? vg : vb);
+        if (maxRGB > maxRgb || vr < minRgb || vg < minRgb || vb < minRgb || dl0 < 0 || dl0 > 1 || dl1 < 0 || dl1 > 1 || dl2 < 0 || dl2 > 1) {
+          if (maxRGB > maxRgb) {
+            vr = softclip(vr, maxRGB, maxRgb);
+            vg = softclip(vg, maxRGB, maxRgb);
+            vb = softclip(vb, maxRGB, maxRgb);
+          }
+          if (vr < minRgb) vr = minRgb;
+          if (vg < minRgb) vg = minRgb;
+          if (vb < minRgb) vb = minRgb;
+          const ol0 = fastPqOetf(r0 * vr + r1 * vg + r2 * vb);
+          const ol1 = fastPqOetf(r3 * vr + r4 * vg + r5 * vb);
+          const ol2 = fastPqOetf(r6 * vr + r7 * vg + r8 * vb);
+          lut[o++] = .4 * ol0 + .4 * ol1 + .2 * ol2;
+          lut[o++] = 4.455 * ol0 - 4.851 * ol1 + .396 * ol2;
+          lut[o++] = .8056 * ol0 + .3572 * ol1 - 1.1628 * ol2;
+          lut[o++] = 0;
+        } else {
+          lut[o++] = I;
+          lut[o++] = P;
+          lut[o++] = T;
+          lut[o++] = 0;
+        }
+      }
     }
-    const rgb = ipt2rgb(ipt, dstLms2rgb), maxRGB = Math.max(...rgb);
-    ipt = rgb2ipt(rgb.map(v => Math.max(softclip(v, maxRGB, maxRgb), minRgb)), dstRgb2lms);
-    lut[o++] = ipt[0]; lut[o++] = ipt[1]; lut[o++] = ipt[2]; lut[o++] = 0;
   }
+  // Slice 255 (+pi) matches slice 0 (-pi) bit-for-bit so linear hue wrapping stays seamless.
+  lut.copyWithin((NH - 1) * sliceStride, 0, sliceStride);
   return lut;
 }
 
+const gamutLutCache = new Map();
+function cachedGamutLut(primaries, matrices, minLuma, maxLuma) {
+  const key = `${primaries}|${minLuma}|${maxLuma}`;
+  let entry = gamutLutCache.get(key);
+  if (!entry) {
+    entry = { f32: gamutLut(matrices, minLuma, maxLuma), f16: null };
+    gamutLutCache.set(key, entry);
+  }
+  return entry;
+}
+
+const blueNoiseCache = new Map();
 // pl_generate_blue_noise (void-and-cluster), 64x64, biais dans [0, 1).
 function blueNoise(size) {
+  const cached = blueNoiseCache.get(size);
+  if (cached) return cached;
   const sizeb = Math.log2(size), size2 = size * size;
   const radius = (size >> 1) - 1, gs = radius * 2 + 1, gs2 = gs * gs;
   const sigma = -Math.log(1.5 / gs2) / radius, gauss = new Float64Array(size2);
-  const xy = (x, y) => (x & (size - 1)) | ((y & (size - 1)) << sizeb);
+  const mask1 = size - 1;
+  const xy = (x, y) => (x & mask1) | ((y & mask1) << sizeb);
   for (let gy = 0; gy <= radius; gy++) for (let gx = 0; gx <= gy; gx++) {
     const v = Math.exp(-Math.hypot(gx - radius, gy - radius) * sigma) / gs2;
     gauss[xy(gx, gy)] = gauss[xy(gy, gx)] = gauss[xy(gx, gs - 1 - gy)] = gauss[xy(gy, gs - 1 - gx)] =
       gauss[xy(gs - 1 - gx, gy)] = gauss[xy(gs - 1 - gy, gx)] = gauss[xy(gs - 1 - gx, gs - 1 - gy)] = gauss[xy(gs - 1 - gy, gs - 1 - gx)] = v;
   }
-  const acc = new Float64Array(size2), done = new Uint8Array(size2), order = new Uint32Array(size2);
-  const middle = xy(radius, radius);
-  const set = c => {
-    if (done[c]) return; done[c] = 1;
-    const offset = (middle + size2 - c) & (size2 - 1);
-    for (let i = 0; i < size2; i++) acc[i] += gauss[(i + offset) & (size2 - 1)];
-  };
+  const acc = new Float64Array(size2), order = new Uint32Array(size2);
+  const middle = xy(radius, radius), mask = size2 - 1;
+  let pick = 0;
   for (let c = 0; c < size2; c++) {
-    let min = Infinity, pick = 0;
-    for (let i = 0; i < size2; i++) if (!done[i] && acc[i] < min) { min = acc[i]; pick = i; }
-    set(pick); order[pick] = c;
+    order[pick] = c;
+    acc[pick] = Infinity;
+    const offset = (middle + size2 - pick) & mask;
+    const split = size2 - offset;
+    let nextMin = Infinity, nextPick = 0;
+    for (let i = 0; i < split; i++) {
+      const v = acc[i] += gauss[i + offset];
+      if (v < nextMin) { nextMin = v; nextPick = i; }
+    }
+    for (let i = split; i < size2; i++) {
+      const v = acc[i] += gauss[i - split];
+      if (v < nextMin) { nextMin = v; nextPick = i; }
+    }
+    pick = nextPick;
   }
   const lut = new Uint8Array(size2);
   for (let i = 0; i < size2; i++) lut[i] = Math.floor(order[i] * 255 / size2);
+  blueNoiseCache.set(size, lut);
   return lut;
 }
 
@@ -345,7 +521,21 @@ const TARGET_NITS = 75, TARGET_CONTRAST = 1000;
 const TARGET_BLACK = TARGET_NITS / TARGET_CONTRAST;
 // Briques pures du pipeline, réutilisées par le modèle de référence de
 // scripts/check-colors.js (le décodage y reste remodélisé indépendamment).
-export const pipeline = { splineLut, gamutLut, rgb2ipt, ipt2rgb, iptRgb2lms, invert3, nitsToPq, PRIMARIES, TARGET_NITS, TARGET_BLACK };
+export const pipeline = { splineLut, gamutLut, blueNoise, float32ToFloat16, rgb2ipt, ipt2rgb, iptRgb2lms, invert3, nitsToPq, PRIMARIES, TARGET_NITS, TARGET_BLACK };
+
+// Mark Windows hosts on the root element so the Firefox anti-MPO overlay only
+// activates on Windows instead of penalizing Android, macOS or Linux Gecko GPUs.
+export function markWindowsOs(doc = globalThis.document, nav = globalThis.navigator) {
+  const root = doc?.documentElement;
+  if (!root?.dataset) return false;
+  const ua = nav?.userAgent ?? '';
+  const platform = nav?.userAgentData?.platform ?? nav?.platform ?? '';
+  const windows = /Windows|Win32|Win64|WOW64/i.test(platform) || /Windows NT/i.test(ua);
+  if (windows) root.dataset.os = 'windows';
+  else delete root.dataset.os;
+  return windows;
+}
+markWindowsOs();
 
 export function colorParameters(color) {
   const matrix = { bt709: 1, bt2020nc: 1, smpte170m: 1, bt470bg: 1 }[color.matrix];
@@ -356,6 +546,7 @@ export function colorParameters(color) {
   const dstRgb2lms = iptRgb2lms(PRIMARIES.bt709), dstLms2rgb = invert3(dstRgb2lms);
   return {
     transfer,
+    primaries: color.primaries,
     peakNits: color.peakNits || (transfer === 1 ? 10000 : 1000),
     rgb2lms, lms2rgb, dstRgb2lms, dstLms2rgb,
     sameGamut: color.primaries === 'bt709',
@@ -396,18 +587,78 @@ export async function nativeHdrPipeline(rendition, bitrate) {
 export class ColorRenderer {
   constructor(video, color, onFailure, onEvent) {
     this.video = video; this.onFailure = onFailure; this.onEvent = onEvent;
-    this.listeners = []; this.disposed = false;
+    this.listeners = []; this.disposed = false; this.failed = false; this.contextLost = false; this.sampling = false;
     // Compteurs lus par la télémétrie : tirages réussis, erreurs de draw().
     this.drawn = 0; this.errors = 0;
-    const emit = (fields) => { try { this.onEvent?.('renderer', fields); } catch { } };
-    const parameters = this.parameters = colorParameters(color);
+    this.emit = fields => { try { this.onEvent?.('renderer', fields); } catch { } };
+    this.parameters = colorParameters(color);
     this.canvas = document.createElement('canvas'); this.canvas.className = 'color-canvas';
     this.canvas.setAttribute('aria-hidden', 'true');
     this.captions = document.createElement('div'); this.captions.className = 'color-captions';
     const gl = this.canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
     if (!gl || !gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT).precision) throw new Error('Le rendu des couleurs nécessite l’accélération graphique.');
     this.gl = gl;
+    try {
+      this.initGL();
+      video.parentElement.append(this.canvas, this.captions);
+      this.listen(this.canvas, 'webglcontextlost', event => {
+        event.preventDefault();
+        this.contextLost = true;
+        this.featureSize = null;
+        clearTimeout(this.retryTimer);
+        this.stopLoop();
+        this.emit({ ctx: 'lost' });
+      });
+      this.listen(this.canvas, 'webglcontextrestored', () => {
+        if (this.disposed) return;
+        try {
+          this.initGL();
+          this.contextLost = false;
+          this.failed = false;
+          this.drawErrors = 0;
+          this.lastPresentedFrames = undefined;
+          this.lastTotalFrames = undefined;
+          this.lastTime = undefined;
+          this.emit({ ctx: 'restored' });
+          this.draw();
+          if (this.sampling) this.sampled(); else this.startLoop();
+        } catch (error) {
+          this.failed = true;
+          this.emit({ ctx: 'restore-failed', reason: error.message });
+          this.onFailure('Le rendu des couleurs a été interrompu. Rechargez la page.');
+        }
+      });
+      for (const event of ['loadeddata', 'canplay', 'pause']) this.listen(video, event, () => this.draw());
+      // Une frame déjà présentée est sautée : un seek ou un changement de flux
+      // repart d'un compteur vierge pour forcer le rendu de la frame suivante.
+      for (const event of ['seeked', 'resize']) this.listen(video, event, () => {
+        this.lastPresentedFrames = undefined; this.lastTotalFrames = undefined; this.lastTime = undefined; this.draw();
+      });
+      // video.play() met ~80-250 ms à amorcer le décodeur : aucune sonde GPU
+      // synchrone pendant la reprise, le pipeline reste sans stall.
+      for (const event of ['play', 'playing']) this.listen(video, event, () => { this.resumeGraceUntil = performance.now() + 2500; });
+      this.resizeObserver = new ResizeObserver(([entry]) => {
+        this.displayWidth = entry.contentRect.width; this.displayHeight = entry.contentRect.height; this.draw();
+      });
+      this.resizeObserver.observe(video);
+      this.listen(window, 'resize', () => { this.captionsLayoutKey = null; this.draw(); });
+      this.listen(video.textTracks, 'change', () => this.updateCaptions());
+      this.listen(video.textTracks, 'addtrack', event => this.watchTrack(event.track));
+      for (const track of video.textTracks) this.watchTrack(track);
+      // Chrome perd des rappels rVFC quand la cadence du film approche celle de
+      // l'écran (60p sur 60 Hz : ~42 images/s). Au-delà de ~37 i/s le rendu
+      // bascule sur une boucle requestAnimationFrame dédupliquée.
+      this.sampleVotes = 0;
+      this.startLoop(true);
+    } catch (error) { this.dispose(); throw error; }
+  }
+  initGL() {
+    const { gl, parameters } = this;
     const shaders = [];
+    this.featureSize = null;
+    this.toneTex = null; this.featureTex = null; this.featureLowTex = null;
+    this.gamutTex = null; this.ditherTex = null;
+    this.featureFbo = null; this.featureLowFbo = null;
     try {
       const build = frag => {
         const program = gl.createProgram();
@@ -445,7 +696,7 @@ export class ColorRenderer {
       this.texture = texture(0, gl.LINEAR);
       if (hdr) {
         // Pic statique tire des metadonnees de la source (MaxCLL, mastering,
-        // 1000 nits sinon), comme mpv --hdr-compute-peak=no ; la LUT de ton est
+        // 1000 nits sinon), comme mpv --hdr-compute-peak=no : la LUT de ton est
         // donc fixe. inMax >= min(cible, 100 nits) comme pl_tone_map_params_infer.
         const inMin = nitsToPq(1e-6);
         let outMin = nitsToPq(TARGET_BLACK), outMax = nitsToPq(TARGET_NITS);
@@ -454,22 +705,33 @@ export class ColorRenderer {
         if (Math.abs(inMax - outMax) < 1e-6) outMax = inMax;
         outMax = Math.min(outMax, inMax);
         this.tone = { inMin, inRange: inMax - inMin, outMin, outMax };
-        this.toneTex = texture(1);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 256, 1, 0, gl.RED, gl.FLOAT, splineLut(inMin, inMax, 0, outMin, outMax));
+        // Prefer full float32 linear filtering when supported (exact match to
+        // reference math), falling back to core WebGL2 half-float linear filtering.
+        const floatLinear = !!gl.getExtension('OES_texture_float_linear');
+        this.floatLinear = floatLinear;
+        const toneData = splineLut(inMin, inMax, 0, outMin, outMax);
+        this.toneTex = texture(1, gl.LINEAR);
+        if (floatLinear) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 256, 1, 0, gl.RED, gl.FLOAT, toneData);
+        else gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, 256, 1, 0, gl.RED, gl.HALF_FLOAT, float32ToFloat16(toneData));
         this.featureTex = texture(2, gl.LINEAR);
         this.featureLowTex = texture(3, gl.LINEAR);
         if (!parameters.sameGamut) {
           const min = this.gamutMin = nitsToPq(TARGET_BLACK);
-          this.gamutInvRange = 1 / (nitsToPq(TARGET_NITS) - min);
-          this.gamutTex = texture(4, gl.NEAREST, gl.TEXTURE_3D);
-          gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA32F, 48, 32, 256, 0, gl.RGBA, gl.FLOAT,
-            gamutLut({ srcRgb2lms: parameters.rgb2lms, srcLms2rgb: parameters.lms2rgb, dstRgb2lms: parameters.dstRgb2lms, dstLms2rgb: parameters.dstLms2rgb }, min, nitsToPq(TARGET_NITS)));
+          const max = nitsToPq(TARGET_NITS);
+          this.gamutInvRange = 1 / (max - min);
+          const entry = cachedGamutLut(parameters.primaries, {
+            srcRgb2lms: parameters.rgb2lms, srcLms2rgb: parameters.lms2rgb,
+            dstRgb2lms: parameters.dstRgb2lms, dstLms2rgb: parameters.dstLms2rgb,
+          }, min, max);
+          this.gamutTex = texture(4, gl.LINEAR, gl.TEXTURE_3D);
+          if (floatLinear) gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA32F, 48, 32, 256, 0, gl.RGBA, gl.FLOAT, entry.f32);
+          else gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, 48, 32, 256, 0, gl.RGBA, gl.HALF_FLOAT, entry.f16 ??= float32ToFloat16(entry.f32));
         }
         this.ditherTex = texture(5);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 64, 64, 0, gl.RED, gl.UNSIGNED_BYTE, blueNoise(64));
         this.featureFbo = gl.createFramebuffer(); this.featureLowFbo = gl.createFramebuffer();
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        // EXT_color_buffer_float est quasi universel en WebGL2 ; sans lui le
+        // EXT_color_buffer_float est quasi universel en WebGL2 : sans lui le
         // contrast recovery est saute.
         this.floatExt = !!gl.getExtension('EXT_color_buffer_float');
         this.recovery = this.floatExt ? .3 : 0;
@@ -495,51 +757,62 @@ export class ColorRenderer {
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
       gl.disable(gl.DITHER);
       if ('drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'srgb';
-      video.parentElement.append(this.canvas, this.captions);
-      this.listen(this.canvas, 'webglcontextlost', event => { event.preventDefault(); this.failed = true; emit({ ctx: 'lost' }); onFailure('Le rendu des couleurs a été interrompu. Rechargez la page.'); });
-      this.listen(this.canvas, 'webglcontextrestored', () => { emit({ ctx: 'restored' }); onFailure('Le rendu des couleurs a été interrompu. Rechargez la page.'); });
-      for (const event of ['loadeddata', 'canplay', 'pause']) this.listen(video, event, () => this.draw());
-      // Une frame déjà présentée est sautée : un seek ou un changement de flux
-      // repart d'un compteur vierge pour forcer le rendu de la frame suivante.
-      for (const event of ['seeked', 'resize']) this.listen(video, event, () => { this.lastPresentedFrames = undefined; this.draw(); });
-      // video.play() met ~80-250 ms à amorcer le décodeur : aucune sonde GPU
-      // synchrone pendant la reprise, le pipeline reste sans stall.
-      for (const event of ['play', 'playing']) this.listen(video, event, () => { this.resumeGraceUntil = performance.now() + 2500; });
-      this.resizeObserver = new ResizeObserver(([entry]) => {
-        this.displayWidth = entry.contentRect.width; this.displayHeight = entry.contentRect.height; this.draw();
-      });
-      this.resizeObserver.observe(video);
-      this.listen(window, 'resize', () => this.draw());
-      this.listen(video.textTracks, 'change', () => this.updateCaptions());
-      this.listen(video.textTracks, 'addtrack', event => this.watchTrack(event.track));
-      for (const track of video.textTracks) this.watchTrack(track);
-      // Chrome perd des rappels rVFC quand la cadence du film approche celle de
-      // l'écran (60p sur 60 Hz : ~42 images/s). Au-delà de ~36 i/s le rendu
-      // échantillonne chaque vsync, 4 ms après, quand l'image du vsync est prête.
-      this.sampleVotes = 0;
-      const frame = (now, metadata) => {
-        if (this.disposed || this.failed) return;
-        this.draw(false, metadata?.presentedFrames);
-        if (this.fastFilm(metadata?.mediaTime)) { this.sampled(); return; }
-        this.callback = video.requestVideoFrameCallback ? video.requestVideoFrameCallback(frame) : requestAnimationFrame(frame);
-      };
-      frame();
-    } catch (error) { this.dispose(); throw error; }
-    finally { for (const shader of shaders) gl.deleteShader(shader); }
+    } finally { for (const shader of shaders) gl.deleteShader(shader); }
+  }
+  startLoop(immediate = false) {
+    this.stopLoop();
+    const frame = (now, metadata) => {
+      if (this.disposed || this.failed || this.contextLost) return;
+      this.draw(false, metadata?.presentedFrames);
+      if (this.fastFilm(metadata?.mediaTime)) { this.sampled(); return; }
+      this.callback = this.video.requestVideoFrameCallback ? this.video.requestVideoFrameCallback(frame) : requestAnimationFrame(frame);
+    };
+    if (immediate) frame();
+    else this.callback = this.video.requestVideoFrameCallback ? this.video.requestVideoFrameCallback(frame) : requestAnimationFrame(frame);
+  }
+  stopLoop() {
+    if (this.callback !== undefined) {
+      if (this.video.cancelVideoFrameCallback) this.video.cancelVideoFrameCallback(this.callback);
+      else cancelAnimationFrame(this.callback);
+      this.callback = undefined;
+    }
+    if (this.raf !== undefined) {
+      cancelAnimationFrame(this.raf);
+      this.raf = undefined;
+    }
   }
   fastFilm(mediaTime) {
+    if (!Number.isFinite(mediaTime)) return false;
     const step = mediaTime - this.lastMediaTime;
     this.lastMediaTime = mediaTime;
-    if (step > 0 && step < 0.1) this.period = Math.min(this.period ?? Infinity, step);
-    return this.period < 0.027 && ++this.sampleVotes >= 30;
+    if (!(step > 0 && step < 0.1)) return false;
+    const steps = this.frameSteps ??= new Float64Array(16);
+    const count = this.frameStepCount ?? 0;
+    steps[this.frameStepIndex ?? 0] = step;
+    this.frameStepIndex = ((this.frameStepIndex ?? 0) + 1) & 15;
+    this.frameStepCount = count < 16 ? count + 1 : 16;
+    if (this.frameStepCount < 16) return false;
+    const sorted = this.frameStepsSorted ??= new Float64Array(16);
+    sorted.set(steps);
+    sorted.sort();
+    // Require at least half of the last 16 intervals below 27 ms (>37 fps) across
+    // 15 consecutive callbacks so isolated jitter on 24p/30p cannot latch sampled mode.
+    if (sorted[7] < 0.027) {
+      this.sampleVotes = (this.sampleVotes || 0) + 1;
+      return this.sampleVotes >= 15;
+    }
+    this.sampleVotes = 0;
+    return false;
   }
   sampled() {
+    this.sampling = true;
+    this.stopLoop();
     const tick = () => {
-      if (this.disposed || this.failed) return;
+      if (this.disposed || this.failed || this.contextLost) return;
       this.raf = requestAnimationFrame(tick);
-      if (!this.video.paused) { clearTimeout(this.timer); this.timer = setTimeout(() => this.draw(false), 4); }
+      if (!this.video.paused) this.draw(false);
     };
-    tick();
+    this.raf = requestAnimationFrame(tick);
   }
   listen(target, event, handler) { target.addEventListener(event, handler); this.listeners.push(() => target.removeEventListener(event, handler)); }
   watchTrack(track) { this.listen(track, 'cuechange', () => this.updateCaptions()); this.updateCaptions(); }
@@ -547,19 +820,30 @@ export class ColorRenderer {
     // iPadOS expose parfois une piste HLS sous plusieurs TextTrack en mode showing :
     // sans déduplication la même cue serait dessinée une fois par doublon.
     const seen = new Set();
-    const cues = Array.from(this.video.textTracks)
-      .filter(track => track.mode === 'showing' && ['subtitles', 'captions'].includes(track.kind))
-      .flatMap(track => Array.from(track.activeCues ?? []))
-      .filter(cue => {
+    const keys = [];
+    const cues = [];
+    for (const track of this.video.textTracks) {
+      if (track.mode !== 'showing' || (track.kind !== 'subtitles' && track.kind !== 'captions')) continue;
+      for (const cue of track.activeCues ?? []) {
         const key = `${cue.startTime}-${cue.endTime}-${cue.text}`;
-        if (seen.has(key)) return false;
+        if (seen.has(key)) continue;
         seen.add(key);
-        return true;
-      });
-    this.captions.replaceChildren(...cues.map(cue => {
-      const line = document.createElement('div'); line.append(cue.getCueAsHTML()); return line;
-    }));
+        keys.push(key);
+        cues.push(cue);
+      }
+    }
     const line = cues[0]?.line, bottom = typeof line === 'number' && !cues[0].snapToLines ? 100 - line : 16;
+    const subtitleSize = this.video.closest?.('.video-stage')?.style?.getPropertyValue?.('--subtitle-size') ?? '';
+    const cuesKey = keys.join('\0');
+    const layoutKey = `${bottom}|${subtitleSize}|${this.displayWidth ?? ''}x${this.displayHeight ?? ''}`;
+    if (cuesKey === this.captionsCuesKey && layoutKey === this.captionsLayoutKey) return;
+    if (cuesKey !== this.captionsCuesKey) {
+      this.captions.replaceChildren(...cues.map(cue => {
+        const div = document.createElement('div'); div.append(cue.getCueAsHTML()); return div;
+      }));
+      this.captionsCuesKey = cuesKey;
+    }
+    this.captionsLayoutKey = layoutKey;
     this.captions.style.bottom = `${bottom}%`;
     // Lifted over the control bar of a short phone picture, a long cue grows
     // past the top edge: it stops there and overlaps the bar instead.
@@ -570,10 +854,11 @@ export class ColorRenderer {
     const { gl, u } = this;
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.texture);
     if (this.recovery > 0) {
+      const fw = Math.max(1, width >> 1), fh = Math.max(1, height >> 1);
       const lw = Math.max(1, Math.floor(width / 3.5)), lh = Math.max(1, Math.floor(height / 3.5));
       if (this.featureSize?.[0] !== width || this.featureSize?.[1] !== height) {
         this.featureSize = [width, height];
-        for (const [tex, w, h] of [[this.featureTex, width, height], [this.featureLowTex, lw, lh]]) {
+        for (const [tex, w, h] of [[this.featureTex, fw, fh], [this.featureLowTex, lw, lh]]) {
           gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, tex);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, w, h, 0, gl.RED, gl.HALF_FLOAT, null);
         }
@@ -584,7 +869,7 @@ export class ColorRenderer {
       }
       gl.useProgram(this.programs.feature);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.featureFbo);
-      gl.viewport(0, 0, width, height);
+      gl.viewport(0, 0, fw, fh);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.useProgram(this.programs.copy);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.featureLowFbo);
@@ -604,8 +889,7 @@ export class ColorRenderer {
   }
   draw(force = true, presentedFrames) {
     const { video, gl, canvas } = this;
-    if (this.disposed || this.failed || document.hidden || video.readyState < 2 || !video.videoWidth || video.seeking) return;
-    if (!force && !video.requestVideoFrameCallback && this.lastTime === video.currentTime) return;
+    if (this.disposed || this.failed || this.contextLost || document.hidden || video.readyState < 2 || !video.videoWidth || video.seeking) return;
     try {
       // Match physical display pixels, including letterboxing, without upscaling the source.
       const ratio = window.devicePixelRatio || 1;
@@ -613,14 +897,22 @@ export class ColorRenderer {
         (this.displayHeight || video.videoHeight) * ratio / video.videoHeight);
       const width = Math.max(1, Math.round(video.videoWidth * scale)), height = Math.max(1, Math.round(video.videoHeight * scale));
       const resized = canvas.width !== width || canvas.height !== height;
+      const totalFrames = video.getVideoPlaybackQuality?.().totalVideoFrames;
+      if (!force && !resized) {
+        // Skip already-presented frames in both rVFC and vsync-sampled loops so
+        // 120-240 Hz displays do not re-upload duplicate 4K textures.
+        if (presentedFrames !== undefined) {
+          if (presentedFrames === this.lastPresentedFrames) return;
+        } else if ((typeof totalFrames === 'number' && totalFrames > 0 && totalFrames === this.lastTotalFrames)
+          || (this.lastTime === video.currentTime && (totalFrames === undefined || totalFrames === this.lastTotalFrames))) {
+          return;
+        }
+      }
       if (resized) {
         const maximum = gl.getParameter(gl.MAX_TEXTURE_SIZE);
         if (video.videoWidth > maximum || video.videoHeight > maximum) throw new Error('Définition vidéo non prise en charge par le rendu des couleurs.');
         canvas.width = width; canvas.height = height;
       }
-      // requestVideoFrameCallback peut doubler un tirage : une frame déjà
-      // présentée ne se re-uploade pas en texture 4K ni ne repasse les shaders.
-      if (!force && !resized && presentedFrames !== undefined && presentedFrames === this.lastPresentedFrames) return;
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.texture);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
       if (this.programs?.main) this.render(width, height);
@@ -671,10 +963,13 @@ export class ColorRenderer {
           }
         }
       }
-      this.lastTime = video.currentTime; this.lastPresentedFrames = presentedFrames; this.drawErrors = 0; this.drawn++;
+      this.lastTime = video.currentTime; this.lastPresentedFrames = presentedFrames;
+      if (typeof totalFrames === 'number') this.lastTotalFrames = totalFrames;
+      this.drawErrors = 0; this.drawn++;
       if (!this.ready) { this.ready = true; canvas.dataset.ready = 'true'; }
     } catch (error) {
-      // Texture upload can fail while the first frame is still being presented; retry before giving up.
+      if (gl.isContextLost?.()) { this.contextLost = true; return; }
+      // Texture upload can fail while the first frame is still being presented: retry before giving up.
       this.errors++;
       if ((this.drawErrors = (this.drawErrors || 0) + 1) < 8) { clearTimeout(this.retryTimer); this.retryTimer = setTimeout(() => this.draw(), 400); }
       else { this.failed = true; try { this.onEvent?.('renderer', { ctx: 'failed', reason: error.message }); } catch { } this.onFailure(error.message); }
@@ -694,15 +989,14 @@ export class ColorRenderer {
   dispose() {
     this.disposed = true; clearTimeout(this.retryTimer); this.listeners.forEach(remove => remove());
     this.resizeObserver?.disconnect();
-    if (this.video.cancelVideoFrameCallback) this.video.cancelVideoFrameCallback(this.callback); else cancelAnimationFrame(this.callback);
-    if (this.raf) { cancelAnimationFrame(this.raf); clearTimeout(this.timer); }
+    this.stopLoop();
     if (this.gl) {
       for (const tex of [this.texture, this.toneTex, this.featureTex, this.featureLowTex, this.gamutTex, this.ditherTex])
         if (tex) this.gl.deleteTexture(tex);
       for (const fbo of [this.featureFbo, this.featureLowFbo]) if (fbo) this.gl.deleteFramebuffer(fbo);
       for (const program of Object.values(this.programs ?? {})) this.gl.deleteProgram(program);
-      this.gl.deleteBuffer(this.buffer);
-      this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+      if (this.buffer) this.gl.deleteBuffer(this.buffer);
+      if (!this.contextLost && !this.gl.isContextLost?.()) this.gl.getExtension('WEBGL_lose_context')?.loseContext();
     }
     this.canvas.remove(); this.captions.remove();
   }
