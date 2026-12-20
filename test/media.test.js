@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { createStore } from '../src/storage.js';
-import { run, probeFile, prepareMovie, inspectProbe, codecString, decodeSubtitleText, subtitleFileFormat, addSubtitle, readSubtitleCues, refreshStaleProbes, PROBE_SCHEMA } from '../src/media.js';
+import { run, probeFile, prepareMovie, inspectProbe, codecString, decodeSubtitleText, subtitleFileFormat, addSubtitle, readSubtitleCues, refreshStaleProbes, maxOf, PROBE_SCHEMA } from '../src/media.js';
 import { fileURLToPath } from 'node:url';
 import { defaultTrackNames } from '../public/track-names.js';
 
@@ -365,4 +365,11 @@ test('a progress callback that throws fails the run instead of crashing the proc
   assert.equal(calls, 1);
   // The child is killed rather than left to finish its work.
   assert.ok(Date.now() - started < 4000, `run settled after ${Date.now() - started} ms`);
+});
+
+test('maxOf computes the maximum of large arrays without overflowing the call stack', () => {
+  assert.equal(maxOf([]), -Infinity);
+  assert.equal(maxOf([-5, -2, -10]), -2);
+  const large = Array.from({ length: 200_000 }, (_, i) => i === 123_456 ? 987_654 : i);
+  assert.equal(maxOf(large), 987_654);
 });

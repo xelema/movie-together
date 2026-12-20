@@ -15,6 +15,7 @@ const RATE = 16000;
 // l'arrêt pousse 2 s de silence d'un coup, en morceaux de 50 ms.
 const FLUSH = Buffer.alloc(RATE * 2 * 2);
 const FLUSH_CHUNK = RATE * 2 / 20;
+const HANDSHAKE_TIMEOUT_MS = 8000;
 
 // La consigne décrit la relation et impose le registre, jamais le contexte
 // (mentionner le film fait réécrire les phrases, mesuré dans le POC). Sur ce
@@ -39,29 +40,42 @@ function systemPrompt({ source, target }) {
   return PROMPTS[target] ?? PROMPTS.fr;
 }
 
-export function createVoiceService({ env = process.env, connect } = {}) {
+export function createVoiceService({ env = process.env, connect, handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS } = {}) {
   const apiKey = env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
   if (!apiKey) return null;
   const model = env.GEMINI_MODEL || MODEL;
-  const open = connect ?? (url => new WebSocket(url));
+  const open = connect ?? ((url, options) => new WebSocket(url, options));
   return {
     // Une session par prise : send() empile tant que setupComplete n'est pas
     // arrivé (l'audio capté pendant la connexion part d'un coup), flush()
     // termine la phrase, close() interrompt tout. Les textes remontent par
     // onText (traduction) et onSource (transcription), la fin par onEnd.
     openSession({ source, target }) {
-      const ws = open(`${ENDPOINT}?key=${apiKey}`);
+      const ws = open(ENDPOINT, { headers: { 'x-goog-api-key': apiKey } });
       const session = { onText: null, onSource: null, onEnd: null };
-      let ready = false, ended = false;
+      let ready = false, ended = false, handshakeTimer = null;
       const pending = [];
+      const clearHandshake = () => {
+        if (handshakeTimer !== null) { clearTimeout(handshakeTimer); handshakeTimer = null; }
+      };
       // Une fin quelconque efface l'audio encore en file : les copies
       // n'attendent pas le ramasse-miettes.
       const finish = error => {
         if (ended) return;
         ended = true;
+        clearHandshake();
         for (const pcm of pending.splice(0)) pcm.fill(0);
         session.onEnd?.(error);
       };
+      if (handshakeTimeoutMs > 0 && Number.isFinite(handshakeTimeoutMs)) {
+        handshakeTimer = setTimeout(() => {
+          handshakeTimer = null;
+          if (ready || ended) return;
+          finish(new Error('provider error'));
+          try { ws.terminate(); } catch {}
+        }, handshakeTimeoutMs);
+        handshakeTimer.unref?.();
+      }
       // Un socket mourant refuse la trame (CLOSING/CLOSED) : même panne
       // générique qu'une erreur distante, jamais de détail remonté.
       const sendAudio = pcm => {
@@ -92,6 +106,7 @@ export function createVoiceService({ env = process.env, connect } = {}) {
         if (message.error) return finish(new Error('provider error'));
         if (message.setupComplete !== undefined) {
           ready = true;
+          clearHandshake();
           for (const pcm of pending.splice(0)) sendAudio(pcm);
           return;
         }
@@ -114,6 +129,7 @@ export function createVoiceService({ env = process.env, connect } = {}) {
       };
       session.close = () => {
         ended = true;
+        clearHandshake();
         for (const pcm of pending.splice(0)) pcm.fill(0);
         try { ws.terminate(); } catch {}
       };

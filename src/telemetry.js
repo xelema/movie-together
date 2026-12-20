@@ -177,7 +177,9 @@ export function createJournal({ root, days, mb, fileMb, now = Date.now }) {
       if (error.code !== 'ENOENT') console.warn(`[telemetry] rétention impossible : ${error.message}`);
       else usage = 0;
     }
-    console.log(`[telemetry] rétention : ${deleted} fichiers supprimés (${(freed / MIO).toFixed(1)} Mio), dossier à ${(total / MIO).toFixed(1)} Mio`);
+    if (deleted > 0 || total > 0) {
+      console.log(`[telemetry] rétention : ${deleted} fichiers supprimés (${(freed / MIO).toFixed(1)} Mio), dossier à ${(total / MIO).toFixed(1)} Mio`);
+    }
     return { deleted, freed, bytes: total };
   };
 
