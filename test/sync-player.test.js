@@ -41,7 +41,12 @@ function fakeDom(t) {
   define('location', { protocol: 'https:', host: 'example.test' });
   define('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   define('ResizeObserver', class { observe() {} disconnect() {} });
-  define('WebSocket', class { static OPEN = 1; constructor() { this.readyState = 0; this.bufferedAmount = 0; } send() {} close() {} });
+  const sockets = [];
+  define('WebSocket', class {
+    static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+    constructor() { this.readyState = 0; this.bufferedAmount = 0; sockets.push(this); }
+    send() {} close() { this.readyState = 3; }
+  });
   define('requestAnimationFrame', () => {});
   define('navigator', { onLine: true });
   let player;
@@ -57,10 +62,10 @@ function fakeDom(t) {
   };
   t.after(() => {
     if (player) { player.disposed = true; for (const timer of [player.interval, player.pinger, player.clocker, player.initialPings]) clearInterval(timer);
-      clearTimeout(player.seekTimer); clearTimeout(player.startTimer); }
+      clearTimeout(player.seekTimer); clearTimeout(player.startTimer); clearTimeout(player.retry); }
     for (const key of globals) saved[key] ? Object.defineProperty(globalThis, key, saved[key]) : delete globalThis[key];
   });
-  return { video, create, activations };
+  return { video, win, sockets, create, activations };
 }
 // A state message through the socket handler, the way the room broadcasts it.
 const deliver = (player, state) => player.ws.onmessage({ data: JSON.stringify({ type: 'state', state, members: [] }) });
@@ -228,4 +233,111 @@ test('after a server restart the player stops retrying once the room is gone', a
   const sockets = asked.length;
   t.mock.timers.tick(60_000);
   assert.equal(asked.length, sockets);
+});
+
+test('window online reconnects immediately without waiting for exponential backoff', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { win, sockets, create } = fakeDom(t);
+  const { player } = create();
+  const saved = globalThis.fetch;
+  t.after(() => { globalThis.fetch = saved; });
+  globalThis.fetch = () => Promise.resolve({ status: 200 });
+  // Simulate a closed socket with deep exponential backoff already built up.
+  player.retries = 4;
+  player.ws.readyState = 3;
+  player.ws.onclose({ code: 1006 });
+  const beforeOnline = sockets.length;
+  assert.ok(player.retries >= 5);
+  // Network returns: reconnect immediately, reset retries, cancel pending backoff timer.
+  win.fire('online');
+  assert.equal(player.retries, 0);
+  assert.equal(sockets.length, beforeOnline + 1);
+  // Pending backoff timer was cleared, so ticking does not open an extra socket.
+  t.mock.timers.tick(35_000);
+  assert.equal(sockets.length, beforeOnline + 1);
+  // Firing online while already connecting or open does not open another socket.
+  player.ws.readyState = 1;
+  win.fire('online');
+  assert.equal(sockets.length, beforeOnline + 1);
+  // After a permanent closure (code 1000), online does not reconnect.
+  player.ws.readyState = 3;
+  player.ws.onclose({ code: 1000 });
+  win.fire('online');
+  assert.equal(sockets.length, beforeOnline + 1);
+});
+
+test('lightweight state ticks omitting movie do not unload the current film', t => {
+  const { create } = fakeDom(t);
+  const { player } = create();
+  const loaded = [];
+  player.load = movie => { loaded.push(movie); player.movie = movie; };
+  const film = { id: 'm1', generation: 'g1', title: 'Film' };
+  player.ws.onmessage({ data: JSON.stringify({ type: 'state', movie: film, state: { epoch: 1, phase: 'paused', position: 0, startsAt: null, duration: 100 }, members: [] }) });
+  assert.equal(loaded.length, 1);
+  assert.equal(player.movie.id, 'm1');
+  // A lightweight tick omits `movie` (undefined): film stays loaded.
+  player.ws.onmessage({ data: JSON.stringify({ type: 'state', state: { epoch: 1, phase: 'paused', position: 0, startsAt: null, duration: 100 }, members: [] }) });
+  assert.equal(loaded.length, 1);
+  assert.equal(player.movie.id, 'm1');
+  // Explicitly clearing the film with `movie: null` still unloads it.
+  player.ws.onmessage({ data: JSON.stringify({ type: 'state', movie: null, state: { epoch: 2, phase: 'paused', position: 0, startsAt: null, duration: 0 }, members: [] }) });
+  assert.equal(loaded.length, 2);
+  assert.equal(player.movie, null);
+});
+
+test('cuechange avoids layout reads, full cue scans and redundant caption updates', t => {
+  const { video, create } = fakeDom(t);
+  let rectReads = 0, propWrites = 0, captionUpdates = 0, controlsHidden = true;
+  const stage = { style: { setProperty: () => { propWrites++; } } };
+  const controls = { getBoundingClientRect: () => { rectReads++; return { height: 150 }; } };
+  const container = { classList: { contains: name => name === 'plyr--hide-controls' && controlsHidden }, querySelector: () => controls };
+  video.closest = selector => selector === '.video-stage' ? stage : selector === '.plyr' ? container : null;
+  video.getBoundingClientRect = () => { rectReads++; return { width: 1280, height: 720 }; };
+  video.videoWidth = 1280; video.videoHeight = 720;
+  const { player } = create();
+  player.subtitleChoice = 0;
+  player.colorRenderer = { updateCaptions: () => { captionUpdates++; } };
+  const listeners = {};
+  let inactiveReads = 0, laterReads = 0;
+  const activeCue = { startTime: 0, endTime: 5, snapToLines: true, line: 'auto', lineAlign: 'start' };
+  const inactiveCue = { startTime: 10, endTime: 15, snapToLines: false, line: 84, lineAlign: 'end' };
+  const laterCue = { startTime: 20, endTime: 25, snapToLines: false, line: 84, lineAlign: 'end' };
+  const cues = { length: 3, 0: activeCue, [Symbol.iterator]() { return [this[0], this[1], this[2]][Symbol.iterator](); } };
+  Object.defineProperty(cues, 1, { enumerable: true, get: () => { inactiveReads++; return inactiveCue; } });
+  Object.defineProperty(cues, 2, { enumerable: true, get: () => { laterReads++; return laterCue; } });
+  const track = {
+    kind: 'subtitles', mode: 'showing', cues, activeCues: [activeCue],
+    addCue(cue) { return cue; }, removeCue() {},
+    addEventListener(name, fn) { (listeners[name] ??= []).push(fn); },
+    removeEventListener() {},
+  };
+  video.textTracks[Symbol.iterator] = function* () { yield track; };
+  // Initial addtrack runs positionSubtitles once and sets --subtitle-size once.
+  video.textTracks.fire('addtrack', { track });
+  assert.equal(propWrites, 1);
+  assert.equal(captionUpdates, 1);
+  // Reset counters before cuechange.
+  rectReads = 0; propWrites = 0; captionUpdates = 0; inactiveReads = 0; laterReads = 0;
+  video.currentTime = 6;
+  const freshActive = { startTime: 5, endTime: 9, snapToLines: true, line: 'auto', lineAlign: 'start' };
+  track.activeCues = [freshActive];
+  for (const fn of listeners.cuechange ?? []) fn();
+  assert.equal(rectReads, 0);
+  assert.equal(propWrites, 0);
+  assert.equal(captionUpdates, 0);
+  assert.equal(inactiveReads, 0);
+  assert.equal(laterReads, 0);
+  assert.equal(freshActive.snapToLines, false);
+  assert.equal(freshActive.line, 84);
+  // Unchanged size and line during positionSubtitles skip setProperty and full cue re-stamp.
+  player.positionSubtitles();
+  assert.equal(propWrites, 0);
+  assert.equal(laterReads, 0);
+  // Controls becoming visible changes subtitleLine and re-stamps all cues + captions.
+  controlsHidden = false;
+  captionUpdates = 0;
+  player.positionSubtitles();
+  assert.ok(laterReads > 0);
+  assert.ok(laterCue.line < 84);
+  assert.equal(captionUpdates, 1);
 });

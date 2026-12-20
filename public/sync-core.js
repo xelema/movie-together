@@ -90,7 +90,7 @@ export function decide({ activating, state, clockReady, hidden, online, silent,
 // failing gate; the names ride the report so a stuck séance can say why.
 export function readyBlockers({ state, failure, rendererReady, recovering, activated,
   clockReady, hidden, online, silent, seeking, readyState, paused, position, target, serverNow }) {
-  const running = state.phase === 'playing' && serverNow > state.startsAt + 200;
+  const running = state.phase === 'playing' && serverNow > state.startsAt + 700;
   const blockers = [];
   if (failure) blockers.push('failure');
   if (!rendererReady) blockers.push('renderer');
