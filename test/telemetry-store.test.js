@@ -181,3 +181,36 @@ test('le plafond de volume tient à l\'écriture, sans attendre la rétention ho
   assert.ok(events.filter(event => event.type === 'queue').at(-1)?.dropped > 0, 'les lignes abandonnées sont comptées');
   assert.equal(events.filter(event => event.batch === 'suite').length, 1);
 });
+
+test('la rétention reste silencieuse à vide et journalise quand le dossier est non vide ou nettoyé', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'journal-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const logs = [];
+  const log = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  t.after(() => { console.log = log; });
+  const journal = createJournal({ root, days: 7, mb: 16, fileMb: 16 });
+  t.after(() => journal.close());
+
+  // Absent directory: no log spam.
+  await journal.prune();
+  assert.equal(logs.length, 0);
+
+  // Empty telemetry directory: still silent.
+  await mkdir(dir(root), { recursive: true });
+  await journal.prune();
+  assert.equal(logs.length, 0);
+
+  // Non-empty directory (total > 0): logs once.
+  await writeFile(path.join(dir(root), 'sample.ndjson'), '{"type":"tick"}\n');
+  await journal.prune();
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /\[telemetry\] rétention/);
+
+  // Deleting the only file (deleted > 0, total === 0): logs once.
+  const old = Date.now() / 1000 - 10 * 86400;
+  await utimes(path.join(dir(root), 'sample.ndjson'), old, old);
+  await journal.prune();
+  assert.equal(logs.length, 2);
+  assert.match(logs[1], /1 fichiers supprimés/);
+});

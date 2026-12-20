@@ -5,7 +5,7 @@ import { createVoiceService } from '../src/voice.js';
 
 // Contract seam: the injected connect() stands for the network and returns a
 // fake socket that records outgoing frames and lets the test play the server.
-// The key never leaves the signed URL: errors stay generic by construction.
+// The key travels in headers, never the URL, and errors stay generic.
 class FakeSocket extends EventEmitter {
   constructor() { super(); this.sent = []; this.terminated = false; }
   send(data) { this.sent.push(JSON.parse(data)); }
@@ -13,15 +13,16 @@ class FakeSocket extends EventEmitter {
   serve(message) { this.emit('message', Buffer.from(JSON.stringify(message))); }
 }
 
-const fakeService = env => {
-  const sockets = [], urls = [];
-  const service = createVoiceService({ env, connect: url => {
+const fakeService = (env, extra = {}) => {
+  const sockets = [], urls = [], options = [];
+  const service = createVoiceService({ env, ...extra, connect: (url, opts) => {
     urls.push(url);
+    options.push(opts);
     const socket = new FakeSocket();
     sockets.push(socket);
     return socket;
   } });
-  return { service, sockets, urls };
+  return { service, sockets, urls, options };
 };
 
 const ready = socket => { socket.emit('open'); socket.serve({ setupComplete: {} }); };
@@ -34,11 +35,13 @@ test('a missing server key means no service: unavailable, never simulated', () =
 });
 
 test('opening a session sends the Live Translate setup once connected', () => {
-  const { service, sockets, urls } = fakeService({ GEMINI_API_KEY: 'secret-key' });
-  service.openSession({ source: 'fr', target: 'ko' });
+  const { service, sockets, urls, options } = fakeService({ GEMINI_API_KEY: 'secret-key' });
+  const session = service.openSession({ source: 'fr', target: 'ko' });
   assert.equal(urls.length, 1);
-  // La clé signe l'URL du BidiGenerateContent v1beta, point unique d'appel.
-  assert.match(urls[0], /^wss:\/\/generativelanguage\.googleapis\.com\/ws\/.*BidiGenerateContent\?key=secret-key$/);
+  // La cle passe dans l'en-tete HTTP, jamais dans l'URL du BidiGenerateContent.
+  assert.match(urls[0], /^wss:\/\/generativelanguage\.googleapis\.com\/ws\/.*BidiGenerateContent$/);
+  assert.equal(urls[0].includes('secret-key'), false);
+  assert.deepEqual(options[0], { headers: { 'x-goog-api-key': 'secret-key' } });
   const socket = sockets[0];
   assert.equal(socket.sent.length, 0);
   socket.emit('open');
@@ -63,6 +66,7 @@ test('opening a session sends the Live Translate setup once connected', () => {
   const prompt = setup.systemInstruction.parts[0].text;
   assert.match(prompt, /banmal/);
   assert.doesNotMatch(prompt, /movie|film/i);
+  session.close();
 });
 
 test('the direction and the model stay server-side and overridable by env', () => {
@@ -165,4 +169,37 @@ test('close() terminates the upstream socket and idempotent sends stop', () => {
   session.send(Buffer.alloc(4));
   session.flush();
   assert.equal(socket.sent.length, 1); // le setup seul est parti
+});
+
+test('a hung handshake or missing setupComplete times out with provider error', async () => {
+  const { service, sockets } = fakeService({ GEMINI_API_KEY: 'very-secret' }, { handshakeTimeoutMs: 40 });
+  const firstEnds = [];
+  const first = service.openSession({ source: 'fr', target: 'ko' });
+  first.onEnd = error => firstEnds.push(error);
+  first.send(Buffer.from([1, 2, 3, 4]));
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal(firstEnds.length, 1);
+  assert.equal(firstEnds[0]?.message, 'provider error');
+  assert.equal(sockets[0].terminated, true);
+  // Also times out when open arrives but setupComplete never follows.
+  const secondEnds = [];
+  const second = service.openSession({ source: 'fr', target: 'ko' });
+  second.onEnd = error => secondEnds.push(error);
+  sockets[1].emit('open');
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal(secondEnds.length, 1);
+  assert.equal(secondEnds[0]?.message, 'provider error');
+  assert.equal(sockets[1].terminated, true);
+});
+
+test('setupComplete cancels the handshake timeout', async () => {
+  const { service, sockets } = fakeService({ GEMINI_API_KEY: 'k' }, { handshakeTimeoutMs: 40 });
+  const ends = [];
+  const session = service.openSession({ source: 'fr', target: 'ko' });
+  session.onEnd = error => ends.push(error);
+  ready(sockets[0]);
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal(ends.length, 0);
+  assert.equal(sockets[0].terminated, false);
+  session.close();
 });
