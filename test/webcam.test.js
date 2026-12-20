@@ -9,10 +9,18 @@ const fakeElement = (tag = 'div', id = '') => {
     hidden: false, textContent: '', srcObject: null,
     parentElement: null,
     children: [],
+    listeners,
     addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
     removeEventListener(type, fn) { listeners[type] = (listeners[type] ?? []).filter(f => f !== fn); },
+    dispatch(type, event = {}) { for (const fn of [...(listeners[type] ?? [])]) fn(event); },
     setAttribute(name, val) { this.attributes[name] = val; },
     getAttribute(name) { return this.attributes[name]; },
+    closest(sel) {
+      if (sel.startsWith('#') && this.id === sel.slice(1)) return this;
+      if (sel.startsWith('.') && this.className?.split(/\s+/).includes(sel.slice(1))) return this;
+      if (this.tag === sel) return this;
+      return null;
+    },
     querySelector(sel) {
       if (sel.startsWith('#')) {
         const targetId = sel.slice(1);
@@ -91,6 +99,13 @@ class FakeRTCPeerConnection {
     const sender = { track, stream };
     this.senders.push(sender);
     this.tracks.push(track);
+    if (!this.negotiationQueued) {
+      this.negotiationQueued = true;
+      queueMicrotask(() => {
+        this.negotiationQueued = false;
+        if (this.connectionState !== 'closed') this.onnegotiationneeded?.();
+      });
+    }
     return sender;
   }
   getSenders() { return this.senders; }
@@ -98,11 +113,22 @@ class FakeRTCPeerConnection {
     this.senders = this.senders.filter(s => s !== sender);
   }
   setLocalDescription(desc) {
-    this.localDescription = desc || { type: 'offer', sdp: 'fake-sdp' };
+    if (desc?.type === 'rollback') {
+      this.signalingState = 'stable';
+      return Promise.resolve();
+    }
+    if (this.signalingState === 'have-remote-offer') {
+      this.localDescription = desc || { type: 'answer', sdp: 'fake-answer' };
+      this.signalingState = 'stable';
+    } else {
+      this.localDescription = desc || { type: 'offer', sdp: 'fake-sdp' };
+      this.signalingState = 'have-local-offer';
+    }
     return Promise.resolve();
   }
   setRemoteDescription(desc) {
     this.remoteDescription = desc;
+    this.signalingState = desc?.type === 'offer' ? 'have-remote-offer' : 'stable';
     return Promise.resolve();
   }
   addIceCandidate(cand) {
@@ -307,14 +333,16 @@ test('a late-joining peer triggers a fresh offer and a status re-announce', asyn
   sent.length = 0;
   const first = FakeRTCPeerConnection.instances[0];
   await controller.message({ action: 'peer-joined', from: 'peer-42', name: 'Bob' });
+  await new Promise(resolve => setTimeout(resolve, 0));
 
   // The old connection is hung up, the new one carries the local tracks and
-  // the offer, and the status is published again for the newcomer.
+  // a single offer driven by onnegotiationneeded, and status is published again.
   const pc = FakeRTCPeerConnection.instances[1];
   assert.ok(pc);
   assert.equal(first.connectionState, 'closed');
   assert.deepEqual(pc.tracks, [track]);
-  assert.ok(sent.some(m => m.action === 'signal' && m.to === 'peer-42' && m.signal?.description));
+  const offers = sent.filter(m => m.action === 'signal' && m.to === 'peer-42' && m.signal?.description);
+  assert.equal(offers.length, 1);
   assert.equal(sent.filter(m => m.action === 'status' && m.active === true).length, 1);
 
   // The announcement was already sent for this peer: announce() is idempotent.
@@ -407,11 +435,87 @@ test('a renegotiation request from the peer makes the camera side offer again', 
   // Le pair réclame une négociation : la session est refaite et l'offre repart,
   // adressée au nouveau memberId du pair.
   await controller.message({ action: 'renegotiate', from: 'peer-88', name: 'Bob' });
+  await new Promise(resolve => setTimeout(resolve, 0));
   const second = FakeRTCPeerConnection.instances[1];
   assert.ok(second, 'une nouvelle connexion est construite');
   assert.equal(first.connectionState, 'closed');
   assert.deepEqual(second.tracks, [track]);
-  assert.ok(sent.some(m => m.action === 'signal' && m.to === 'peer-88' && m.signal?.description));
+  const offers = sent.filter(m => m.action === 'signal' && m.to === 'peer-88' && m.signal?.description);
+  assert.equal(offers.length, 1);
 
   controller.dispose();
+});
+
+test('webcam uses welcome iceServers, falls back to MediaStream on empty streams, caches drag bounds and disposes all listeners', async t => {
+  const savedNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const savedRTC = Object.getOwnPropertyDescriptor(globalThis, 'RTCPeerConnection');
+  const savedMS = Object.getOwnPropertyDescriptor(globalThis, 'MediaStream');
+  FakeRTCPeerConnection.instances = [];
+
+  class FakeMediaStream {
+    constructor(tracks) { this.tracks = tracks; }
+  }
+  const track = { kind: 'video', stopped: false, stop() { this.stopped = true; } };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, writable: true,
+    value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } },
+  });
+  globalThis.RTCPeerConnection = FakeRTCPeerConnection;
+  globalThis.MediaStream = FakeMediaStream;
+
+  t.after(() => {
+    if (savedNav) Object.defineProperty(globalThis, 'navigator', savedNav);
+    else delete globalThis.navigator;
+    if (savedRTC) Object.defineProperty(globalThis, 'RTCPeerConnection', savedRTC);
+    else delete globalThis.RTCPeerConnection;
+    if (savedMS) Object.defineProperty(globalThis, 'MediaStream', savedMS);
+    else delete globalThis.MediaStream;
+  });
+
+  const toggle = fakeElement('button', 'webcam-toggle');
+  const { stage, overlay, remote, grip, handleNW, handleNE, handleSW } = createMockOverlay();
+  const header = fakeElement('div'); header.className = 'webcam-header';
+  const minimize = fakeElement('button', 'webcam-minimize');
+  const close = fakeElement('button', 'webcam-close');
+  overlay.children.push(header, minimize, close);
+
+  let stageRectReads = 0;
+  stage.getBoundingClientRect = () => { stageRectReads++; return { left: 0, top: 0, width: 800, height: 600 }; };
+
+  const customIce = [{ urls: 'turn:turn.example.com:3478', username: 'u', credential: 'p' }];
+  const player = { memberId: 'mem-1', send() {} };
+  const controller = attachWebcam({
+    toggle, overlay, player, t: fr => fr, label: l => l,
+    welcome: { webcam: { enabled: true, iceServers: customIce } },
+  });
+
+  // Header must not carry a duplicate beginDrag listener.
+  assert.equal(header.listeners.pointerdown?.length ?? 0, 0);
+  assert.equal(overlay.listeners.pointerdown?.length, 1);
+
+  // Drag reads stage bounds once at pointerdown and reuses them across pointermove.
+  overlay.dispatch('pointerdown', { target: overlay, clientX: 20, clientY: 20, pointerId: 1, preventDefault() {} });
+  assert.equal(stageRectReads, 1);
+  for (let i = 1; i <= 5; i++) overlay.dispatch('pointermove', { clientX: 20 + i * 10, clientY: 20 + i * 5 });
+  assert.equal(stageRectReads, 1);
+  overlay.dispatch('pointerup', {});
+
+  // Configured ICE servers are passed to RTCPeerConnection, and ontrack falls back to new MediaStream([track]).
+  await toggle.click();
+  const pc = FakeRTCPeerConnection.instances[0];
+  assert.deepEqual(pc.config.iceServers, customIce);
+  const remoteTrack = { kind: 'video', stop() {} };
+  pc.ontrack({ streams: [], track: remoteTrack });
+  assert.ok(remote.srcObject instanceof FakeMediaStream);
+  assert.deepEqual(remote.srcObject.tracks, [remoteTrack]);
+
+  // dispose() removes listeners from toggle, overlay, all four resize handles, minimize and close.
+  controller.dispose();
+  assert.equal(toggle.listeners.click?.length ?? 0, 0);
+  assert.equal(overlay.listeners.pointerdown?.length ?? 0, 0);
+  for (const h of [grip, handleNW, handleNE, handleSW]) {
+    assert.equal(h.listeners.pointerdown?.length ?? 0, 0);
+  }
+  assert.equal(minimize.listeners.click?.length ?? 0, 0);
+  assert.equal(close.listeners.click?.length ?? 0, 0);
 });

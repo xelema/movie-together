@@ -5,7 +5,9 @@
 // film, et chaque piste est arrêtée proprement pour que le voyant s'éteigne.
 import { getUserMedia } from './media-permission.js';
 
-const STUN = ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'];
+const DEFAULT_ICE_SERVERS = [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+];
 const STATE_NAMES = {
   idle: 'Activer la caméra',
   starting: 'Activation de la caméra…',
@@ -14,7 +16,7 @@ const STATE_NAMES = {
 };
 const MIN_W = 140, MIN_H = 105, MAX_W = 480, MAX_H = 360;
 
-export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timing }) {
+export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timing, iceServers, welcome }) {
   const stage = overlay.parentElement;
   const body = overlay.querySelector('.webcam-body') || overlay;
   let remote = overlay.querySelector('#webcam-remote-video');
@@ -24,7 +26,6 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
   const dot = overlay.querySelector('#webcam-status');
   const minimize = overlay.querySelector('#webcam-minimize');
   const close = overlay.querySelector('#webcam-close');
-  const header = overlay.querySelector('.webcam-header');
   const grip = overlay.querySelector('#webcam-resize');
 
   const ensureRemote = () => {
@@ -54,6 +55,13 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
   let makingOffer = false, ignoreOffer = false, dismissed = false, peerActive = false;
   let note = '', noteTimer = null, savedHeight = '', announcedFor = null;
   let pendingCandidates = [];
+  let customIceServers = Array.isArray(iceServers) && iceServers.length
+    ? iceServers
+    : (Array.isArray(welcome?.webcam?.iceServers) && welcome.webcam.iceServers.length ? welcome.webcam.iceServers : null);
+  const resolveIceServers = () => {
+    const configured = customIceServers ?? player?.webcam?.iceServers ?? player?.iceServers;
+    return Array.isArray(configured) && configured.length ? configured : DEFAULT_ICE_SERVERS;
+  };
   // Bornes de la garde de négociation : la reprise est bornée, jamais une boucle.
   const retryMs = timing?.retryMs ?? 6000, maxRetries = timing?.retries ?? 3;
   let retryTimer = null, attempts = 0;
@@ -142,40 +150,44 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
   const polite = () => String(player.memberId) < String(peerId);
   const connect = () => {
     if (pc) return pc;
-    pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }
-      ]
-    });
-    pc.onnegotiationneeded = async () => {
+    const conn = new RTCPeerConnection({ iceServers: resolveIceServers() });
+    pc = conn;
+    conn.onnegotiationneeded = async () => {
+      if (conn !== pc || makingOffer || conn.signalingState !== 'stable') return;
       try {
         makingOffer = true;
-        await pc.setLocalDescription();
+        await conn.setLocalDescription();
+        if (conn !== pc) return;
         sig.negotiations++;
-        send({ action: 'signal', to: peerId ?? undefined, signal: { description: pc.localDescription } });
+        send({ action: 'signal', to: peerId ?? undefined, signal: { description: conn.localDescription } });
         emitSignal();
-      } catch { /* une négociation interrompue est reprise au changement suivant */ }
-      finally { makingOffer = false; }
+      } catch { /* interrupted negotiation will retry on the next track or peer change */ }
+      finally { if (conn === pc) makingOffer = false; }
     };
-    pc.onicecandidate = ({ candidate }) => {
-      if (candidate) { sig.candidates++; send({ action: 'signal', to: peerId ?? undefined, signal: { candidate } }); emitSignal(); }
+    conn.onicecandidate = ({ candidate }) => {
+      if (conn !== pc || !candidate) return;
+      sig.candidates++;
+      send({ action: 'signal', to: peerId ?? undefined, signal: { candidate } });
+      emitSignal();
     };
-    pc.ontrack = event => {
+    conn.ontrack = event => {
+      if (conn !== pc) return;
       const v = ensureRemote();
-      v.srcObject = event.streams[0];
+      v.srcObject = event.streams?.[0] || (event.track ? new MediaStream([event.track]) : null);
       dismissed = false;
       stopWatch();
       render();
     };
-    pc.onconnectionstatechange = () => {
-      if (pc && ['failed'].includes(pc.connectionState)) {
-        try { pc.restartIce?.(); sig.restarts++; } catch {}
-      } else if (pc && ['closed'].includes(pc.connectionState) && remote) {
+    conn.onconnectionstatechange = () => {
+      if (conn !== pc) return;
+      if (conn.connectionState === 'failed') {
+        try { conn.restartIce?.(); sig.restarts++; } catch {}
+      } else if (conn.connectionState === 'closed' && remote) {
         remote.srcObject = null; render();
       }
       emitSignal();
     };
-    return pc;
+    return conn;
   };
   const resetRemote = reconnect => {
     peerActive = false; peerId = null;
@@ -187,6 +199,7 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
       remote = null;
     }
     ignoreOffer = false;
+    makingOffer = false;
     pendingCandidates = [];
     try { pc?.close(); } catch {}
     pc = null;
@@ -198,24 +211,16 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
     }
     render();
   };
-  // Reprise de négociation : la session est raccrochée puis refaite proprement,
-  // avec les pistes locales. Elle sert quand un pair arrive, quand un pair la
-  // réclame, et quand l'image n'arrive pas — jamais sur un simple délai seul.
+  // Rebuild the peer connection with local tracks and let onnegotiationneeded emit a single offer.
   const renegotiate = async () => {
     ignoreOffer = false;
+    makingOffer = false;
     pendingCandidates = [];
     try { pc?.close(); } catch {}
     pc = null;
     if (!stream) return false;
     const conn = connect();
     for (const track of stream.getTracks()) conn.addTrack(track, stream);
-    try {
-      makingOffer = true;
-      await conn.setLocalDescription();
-      sig.negotiations++;
-      send({ action: 'signal', to: peerId ?? undefined, signal: { description: conn.localDescription } });
-      emitSignal();
-    } finally { makingOffer = false; }
     announce();
     return true;
   };
@@ -244,6 +249,9 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
     // Déconnexion de la séance : le distant est parti, on raccroche sans
     // toucher à la caméra locale.
     if (!event) return resetRemote(true);
+    if (Array.isArray(event.webcam?.iceServers) && event.webcam.iceServers.length) {
+      customIceServers = event.webcam.iceServers;
+    }
     if (event.action === 'signal') {
       peerId = event.from;
       if (peerName && event.name) peerName.textContent = event.name;
@@ -371,7 +379,7 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
   // Déplacement borné à la scène : la vignette ne peut jamais sortir de
   // l'écran, en lecture normale comme en plein écran.
   const beginDrag = event => {
-    if (event.target.closest('#webcam-resize') || event.target.closest('button')) return;
+    if (event.target.closest?.('.webcam-resize-handle') || event.target.closest?.('#webcam-resize') || event.target.closest?.('button')) return;
     event.preventDefault();
     const rect = overlay.getBoundingClientRect(), bounds = stage.getBoundingClientRect();
     overlay.style.left = `${rect.left - bounds.left}px`;
@@ -380,9 +388,8 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
     const dx = event.clientX - rect.left, dy = event.clientY - rect.top;
     overlay.setPointerCapture(event.pointerId);
     const move = e => {
-      const box = stage.getBoundingClientRect();
-      const x = Math.max(0, Math.min(e.clientX - box.left - dx, box.width - rect.width));
-      const y = Math.max(0, Math.min(e.clientY - box.top - dy, box.height - rect.height));
+      const x = Math.max(0, Math.min(e.clientX - bounds.left - dx, bounds.width - rect.width));
+      const y = Math.max(0, Math.min(e.clientY - bounds.top - dy, bounds.height - rect.height));
       overlay.style.left = `${x}px`;
       overlay.style.top = `${y}px`;
     };
@@ -396,7 +403,6 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
     overlay.addEventListener('pointercancel', end);
   };
   overlay.addEventListener('pointerdown', beginDrag);
-  if (header && header !== overlay) header.addEventListener('pointerdown', beginDrag);
   const handles = overlay.querySelectorAll ? overlay.querySelectorAll('.webcam-resize-handle') : [];
   const resizeHandles = handles.length ? handles : (grip ? [grip] : []);
   const beginResize = event => {
@@ -467,14 +473,16 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
   for (const h of resizeHandles) {
     h.addEventListener('pointerdown', beginResize);
   }
-  minimize?.addEventListener('click', () => {
+  const onMinimize = () => {
     const minimized = overlay.dataset.minimized === 'true';
     overlay.dataset.minimized = String(!minimized);
     if (minimized) overlay.style.height = savedHeight;
     else { savedHeight = overlay.style.height; overlay.style.height = 'auto'; }
     minimize.setAttribute('aria-label', label(minimized ? 'Réduire' : 'Agrandir'));
-  });
-  close?.addEventListener('click', () => { dismissed = true; render(); });
+  };
+  const onClose = () => { dismissed = true; render(); };
+  minimize?.addEventListener('click', onMinimize);
+  close?.addEventListener('click', onClose);
   toggle.addEventListener('click', tap);
   const rename = () => {
     setState(state);
@@ -493,8 +501,9 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
       clearTimeout(retryTimer);
       toggle.removeEventListener('click', tap);
       overlay.removeEventListener('pointerdown', beginDrag);
-      header?.removeEventListener('pointerdown', beginDrag);
-      grip?.removeEventListener('pointerdown', beginResize);
+      for (const h of resizeHandles) h.removeEventListener('pointerdown', beginResize);
+      minimize?.removeEventListener('click', onMinimize);
+      close?.removeEventListener('click', onClose);
       clearTimeout(noteTimer);
       stopCamera(false);
       try { pc?.close(); } catch {}
