@@ -688,21 +688,23 @@ test('webcam is an opt-in capability and its signaling relays between two partic
   a.socket.send(JSON.stringify({ type: 'webcam', action: 'status', active: 1 }));
   const status = await until(b.frames, m => m.type === 'webcam' && m.action === 'status');
   assert.equal(status.active, true);
-  // A second socket on the same session joining late learns at once that the
-  // peer's camera is live, and the peer is told to renegotiate.
-  const late = await connect(cam, cookieA);
+  // A peer joining late learns at once that the other peer's camera is live,
+  // and the camera holder is told to renegotiate.
+  b.socket.close();
+  await until(a.frames, m => m.type === 'webcam' && m.action === 'peer-left' && m.from === b.id);
+  const late = await connect(cam, await join('cam-room'));
   const replay = await until(late.frames, m => m.type === 'webcam' && m.action === 'status' && m.from === a.id);
   assert.equal(replay.active, true);
   assert.ok(await until(a.frames, m => m.type === 'webcam' && m.action === 'peer-joined' && m.from === late.id));
-  late.socket.close();
   // A malformed signal is refused to the sender and never relayed. Anything
   // larger than the websocket frame cap is already killed by the transport.
   a.socket.send(JSON.stringify({ type: 'webcam', action: 'signal', signal: 'nope' }));
   await until(a.frames, m => m.type === 'error');
   assert.equal(b.frames.filter(m => m.type === 'webcam' && m.action === 'signal').length, 2);
+  assert.equal(late.frames.filter(m => m.type === 'webcam' && m.action === 'signal').length, 0);
   // A disconnect tells the remaining peer to hang up.
   a.socket.close();
-  const left = await until(b.frames, m => m.type === 'webcam' && m.action === 'peer-left' && m.from === a.id);
+  const left = await until(late.frames, m => m.type === 'webcam' && m.action === 'peer-left' && m.from === a.id);
   assert.equal(left.from, a.id);
   // A room without the capability drops webcam traffic silently.
   const c = await connect(plain, await join('plain-room'));

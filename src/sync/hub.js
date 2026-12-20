@@ -9,6 +9,47 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 // texte produit. Les durées restent injectables pour les tests. Le débit des
 // trames est borné par socket à trois fois le rythme nominal (~33/s).
 const VOICE_FRAME = 960, VOICE_TEXT_MAX = 2000, VOICE_FRAME_RATE = 100;
+const GATE_WINDOW = 8, GATE_MIN_SPEECH = 2;
+const HANGUL = /\p{Script=Hangul}/u;
+const HANGUL_ALL = /\p{Script=Hangul}/gu;
+const LATIN_ALL = /\p{Script=Latin}/gu;
+const countMatches = (text, re) => (text.match(re) ?? []).length;
+
+const parseIceServers = raw => {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const valid = parsed.filter(entry => entry && typeof entry === 'object' &&
+      (typeof entry.urls === 'string' || (Array.isArray(entry.urls) && entry.urls.length && entry.urls.every(u => typeof u === 'string'))));
+    if (!valid.length) return null;
+    return Object.freeze(valid.map(entry => Object.freeze({
+      urls: Array.isArray(entry.urls) ? Object.freeze([...entry.urls]) : entry.urls,
+      ...(typeof entry.username === 'string' ? { username: entry.username } : {}),
+      ...(typeof entry.credential === 'string' ? { credential: entry.credential } : {}),
+    })));
+  } catch {
+    return null;
+  }
+};
+
+const wrongScript = (pair, source, target, translation, heard) => {
+  if (pair.includes('ko')) {
+    const tHangul = countMatches(translation, HANGUL_ALL);
+    const tLatin = countMatches(translation, LATIN_ALL);
+    if (target === 'ko' ? (tHangul === 0 && tLatin >= 4) : tHangul > 0) return true;
+    if (heard) {
+      const hHangul = countMatches(heard, HANGUL_ALL);
+      const hLatin = countMatches(heard, LATIN_ALL);
+      if (source === 'ko' ? (hHangul === 0 && hLatin >= 4) : (hLatin === 0 && hHangul >= 4)) return true;
+    }
+    return false;
+  }
+  if (pair.includes('vi')) {
+    return HANGUL.test(translation) || Boolean(heard && HANGUL.test(heard));
+  }
+  return false;
+};
 const VOICE_MESSAGES = {
   'no-speech': 'Aucune parole détectée.',
   'inconsistent': 'Traduction incohérente, réessayez.',
@@ -21,15 +62,12 @@ const VOICE_MESSAGES = {
 // liveness sweep. app.js keeps HTTP and auth; it reaches séances only through
 // this interface. Sessions and media stay outside: sessionFor/sessionActive,
 // canAccess, movieFor and moviePlayable are injected at the seam.
-export function createRoomHub({ origin, settings = createSettings(), sessionFor, sessionActive, canAccess, movieFor, moviePlayable, voiceService = null, voiceTiming = {}, journal = null } = {}) {
-  // Les seuils vivent ici pour les nouvelles séances comme pour tune() ; les
-  // autres réglages sont relus dans settings au moment de chaque opération.
+export function createRoomHub({ origin, settings = createSettings(), sessionFor, sessionActive, canAccess, movieFor, moviePlayable, voiceService = null, voiceTiming = {}, journal = null, env = process.env } = {}) {
+  // Thresholds live here for new rooms and tune(), other settings are read per operation.
   const thresholds = { minBuffer: settings.get('minBuffer'), lowBuffer: settings.get('lowBuffer') };
-  // Les boucles globales gardent leur cadence de démarrage : un client connecté
-  // cale son seuil de silence sur le tickMs du welcome, le retimer à chaud
-  // désynchroniserait les séances ouvertes. Un nouveau tickMs vaut au relancement.
   const cadence = { tickMs: settings.get('tickMs'), sweepMs: settings.get('sweepMs') };
   const timing = { listenMs: 20_000, processMs: 10_000, idleMs: 2_000, ...voiceTiming };
+  const iceServers = parseIceServers(env?.WEBRTC_ICE_SERVERS);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8192 });
   const rooms = new Map();
   const countSessions = room => new Set([...room.clients].map(client => client.session)).size;
@@ -40,36 +78,56 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
   const record = (room, entry) =>
     journal?.write(`${room.code}-server`, [{ at: Date.now(), room: room.code, ...entry }]);
 
-  // Waiting diagnostics are for the host: guests only need the shared bit.
-  const state = (room, { details = true } = {}) => ({ type: 'state', roomId: room.id, code: room.code,
+  const memberName = (room, id) => {
+    for (const client of room.clients) {
+      if (client.memberId === id) return client.displayName;
+    }
+    return (room.languages ?? room.voice?.pair)?.includes('vi') ? 'Invité / Khách' : 'Invité / 게스트';
+  };
+
+  const memberDetails = room => [...room.engine.members.keys()].map(id => ({
+    id,
+    name: memberName(room, id),
+    ...room.engine.memberStatus(id),
+  }));
+
+  const movieForRoom = (room, { cached = false } = {}) => {
+    if (!room.movieId) return null;
+    if (cached && room.movieCache?.id === room.movieId) return room.movieCache.value;
+    const value = movieFor(room.movieId);
+    room.movieCache = { id: room.movieId, value };
+    return value;
+  };
+
+  // Waiting diagnostics are for the host, guests only need the shared bit.
+  const statePayload = (room, snapshot, members, { details = true, cachedMovie = false } = {}) => ({
+    type: 'state', roomId: room.id, code: room.code,
     probe: !!room.probe, languages: room.languages ?? room.voice?.pair ?? ['fr', 'ko'],
     ...(room.voice ? { voice: room.voice } : {}), ...(room.webcam ? { webcam: room.webcam } : {}),
-    state: room.engine.snapshot(), movie: room.movieId ? movieFor(room.movieId) : null,
+    state: snapshot, movie: movieForRoom(room, { cached: cachedMovie }),
     sync: { minBuffer: room.engine.minBuffer, lowBuffer: room.engine.lowBuffer },
-    members: [...room.engine.members.keys()].map(id => {
-      const status = room.engine.memberStatus(id);
-      return { id,
-        name: [...room.clients].find(client => client.memberId === id)?.displayName ?? ((room.languages ?? room.voice?.pair)?.includes('vi') ? 'Invité / Khách' : 'Invité / 게스트'),
-        ...(details ? status : { waiting: status.waiting }) };
-    }),
+    members: details ? members : members.map(({ id, name, waiting }) => ({ id, name, waiting })),
   });
+
+  const state = (room, { details = true } = {}) =>
+    statePayload(room, room.engine.snapshot(), memberDetails(room), { details });
 
   // Phase moves and per-member waiting signatures are logged on change only:
   // a stuck séance leaves one line naming the gate that blocks it.
-  const logChanges = (room, current) => {
-    if (current.state.phase !== room.loggedPhase) {
-      const cause = current.state.cause ?? 'unknown';
-      const blocking = current.members.filter(member => member.waiting);
+  const logChanges = (room, snapshot, members) => {
+    if (snapshot.phase !== room.loggedPhase) {
+      const cause = snapshot.cause ?? 'unknown';
+      const blocking = members.filter(member => member.waiting);
       const culprit = blocking.find(member => member.reason === cause) ?? blocking[0];
-      console.log(`[room ${room.tag}] phase ${room.loggedPhase ?? 'new'} -> ${current.state.phase} cause=${cause}` +
+      console.log(`[room ${room.tag}] phase ${room.loggedPhase ?? 'new'} -> ${snapshot.phase} cause=${cause}` +
         (culprit ? ` member=${culprit.id} buffered ${fmt1(culprit.buffered)}/${fmt1(culprit.needed)}` : ''));
-      record(room, { type: 'phase', from: room.loggedPhase ?? null, to: current.state.phase, cause,
-        pos: current.state.position, epoch: current.state.epoch,
+      record(room, { type: 'phase', from: room.loggedPhase ?? null, to: snapshot.phase, cause,
+        pos: snapshot.position, epoch: snapshot.epoch,
         ...(blocking.length ? { members: blocking.map(member =>
           ({ id: member.id, reason: member.reason, buffered: member.buffered, needed: member.needed })) } : {}) });
-      room.loggedPhase = current.state.phase;
+      room.loggedPhase = snapshot.phase;
     }
-    for (const member of current.members) {
+    for (const member of members) {
       const signature = member.waiting
         ? `waiting ${member.reason}${member.blockers?.length ? ` (${member.blockers.join(', ')})` : ''}${member.failure ? ` [${member.failure}]` : ''}`
         : 'ready';
@@ -85,10 +143,10 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
   };
 
   const broadcast = room => {
-    const current = state(room);
-    logChanges(room, current);
-    const full = JSON.stringify(current);
-    let guest;
+    const snapshot = room.engine.snapshot();
+    const members = memberDetails(room);
+    logChanges(room, snapshot, members);
+    const admins = [], guests = [];
     for (const client of room.clients) {
       if (client.readyState !== WebSocket.OPEN) continue;
       if (client.bufferedAmount > 65536) {
@@ -96,7 +154,17 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         record(room, { type: 'limit', member: client.memberId, reason: 'backpressure' });
         client.terminate(); continue;
       }
-      client.send(client.session?.admin ? full : (guest ??= JSON.stringify(state(room, { details: false }))));
+      if (client.session?.admin) admins.push(client);
+      else guests.push(client);
+    }
+    if (!admins.length && !guests.length) return;
+    if (admins.length) {
+      const full = JSON.stringify(statePayload(room, snapshot, members, { details: true, cachedMovie: true }));
+      for (const client of admins) client.send(full);
+    }
+    if (guests.length) {
+      const guest = JSON.stringify(statePayload(room, snapshot, members, { details: false, cachedMovie: true }));
+      for (const client of guests) client.send(guest);
     }
   };
 
@@ -167,7 +235,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     }
     const utterance = { id: randomUUID(), seq: ++room.voiceSeq, ws, session: ws.session,
       speaker: ws.displayName, source, target: room.voice.pair.find(code => code !== source),
-      chunks: [], bytes: 0, gate: { energy: 0, crossings: 0, samples: 0, previous: 0 },
+      chunks: [], bytes: 0, gate: { window: [], speech: 0, detected: false },
       live: null, translation: '', heard: '', rev: 0, lastOutput: 0, stoppedAt: 0,
       partialSent: false, resultSent: false, state: 'listening', timer: null, idlePoll: null };
     utterance.timer = setTimeout(() => finishUtterance(room, utterance), timing.listenMs);
@@ -248,7 +316,8 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
   // reprise du message entrant.
   const webcamControl = (room, ws, message) => {
     if (!room.webcam?.enabled) return;
-    const others = [...room.clients].filter(client => client !== ws && client.readyState === WebSocket.OPEN);
+    const others = [...room.clients].filter(client =>
+      client !== ws && client.session !== ws.session && !client.superseded && client.readyState === WebSocket.OPEN);
     if (message.action === 'signal') {
       if (!message.signal || typeof message.signal !== 'object' || JSON.stringify(message.signal).length >= 8192) {
         throw new Error('Message invalide.');
@@ -294,24 +363,29 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     }
     throw new Error('Message inconnu.');
   };
-  // Garde-fou local avant toute session facturée (#45), alimenté trame par
-  // trame : le silence a une énergie nulle, un offset continu un taux de
-  // passage par zéro nul malgré l'énergie et un bruit large bande un taux
-  // proche de 0,5. La parole reste entre les deux. Rien d'autre ne doit
-  // atteindre le fournisseur.
+  // Local speech gate evaluated over a sliding window of 30 ms frames so initial
+  // silence never dilutes later speech and a single-frame click never opens a session.
   const gatePush = (gate, pcm) => {
-    for (let i = 0; i + 1 < pcm.length; i += 2) {
-      const sample = pcm.readInt16LE(i);
-      gate.samples++;
-      if (gate.samples === 1) { gate.previous = sample; continue; }
-      gate.energy += Math.abs(sample);
-      if (sample < 0 !== gate.previous < 0) gate.crossings++;
-      gate.previous = sample;
+    for (let offset = 0; offset + VOICE_FRAME <= pcm.length; offset += VOICE_FRAME) {
+      let energy = 0, crossings = 0, previous = pcm.readInt16LE(offset);
+      energy += Math.abs(previous);
+      for (let i = offset + 2; i < offset + VOICE_FRAME; i += 2) {
+        const sample = pcm.readInt16LE(i);
+        energy += Math.abs(sample);
+        if (sample < 0 !== previous < 0) crossings++;
+        previous = sample;
+      }
+      const samples = VOICE_FRAME / 2;
+      const level = energy / samples / 32768;
+      const zcr = crossings / (samples - 1);
+      const speech = level > 0.01 && zcr > 0.005 && zcr < 0.4 ? 1 : 0;
+      gate.window.push(speech);
+      gate.speech += speech;
+      if (gate.window.length > GATE_WINDOW) gate.speech -= gate.window.shift();
+      if (gate.speech >= GATE_MIN_SPEECH) gate.detected = true;
     }
   };
-  const gateHasSpeech = gate => gate.samples > 1 &&
-    gate.energy / gate.samples / 32768 > 0.01 &&
-    gate.crossings / (gate.samples - 1) > 0.005 && gate.crossings / (gate.samples - 1) < 0.4;
+  const gateHasSpeech = gate => gate.detected;
   // À l'arrêt (appui ou plafond d'écoute) la session reçoit son silence de
   // terminaison puis on attend le texte qui traîne : le modèle n'émet aucun
   // signal de fin fiable, on clôt après idleMs sans nouveau texte.
@@ -334,7 +408,6 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
   // Clôture normale : la traduction accumulée est validée dans le sens figé
   // (#45) puis partagée à tous ; la transcription reste chez l'orateur. Une
   // phrase sans traduction exploitable est retirée et comptée comme échec.
-  const HANGUL = /[ᄀ-ᅟ㄰-㆏가-힯]/;
   const settleUtterance = (room, utterance) => {
     if (room.utterance !== utterance || utterance.state !== 'processing') return;
     const { translation, heard, bytes } = utterance;
@@ -342,13 +415,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       (heard && heard.length > VOICE_TEXT_MAX)) {
       return failUtterance(room, utterance, 'invalid-response');
     }
-    // Le contrôle de cohérence dépend de la paire : en fr-ko le hangul
-    // trahit le mauvais sens, en fr-vi il n'a simplement rien à faire là.
-    if (room.voice.pair.includes('ko') && (HANGUL.test(translation) !== (utterance.target === 'ko') ||
-      (heard && HANGUL.test(heard) !== (utterance.source === 'ko')))) {
-      return failUtterance(room, utterance, 'inconsistent');
-    }
-    if (room.voice.pair.includes('vi') && (HANGUL.test(translation) || (heard && HANGUL.test(heard)))) {
+    if (wrongScript(room.voice.pair, utterance.source, utterance.target, translation, heard)) {
       return failUtterance(room, utterance, 'inconsistent');
     }
     utterance.resultSent = true;
@@ -374,7 +441,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       // after disconnect, for the room's whole life. memberSessions garde la
       // session de chaque memberId : un signal adressé à un socket mort reste
       // routable vers le socket vivant de la même session.
-      seenMembers: new Set(), memberSessions: new Map(), reported: new Map() };
+      seenMembers: new Set(), memberSessions: new Map(), reported: new Map(), movieCache: null };
     room.languages = Object.freeze([...languages]);
     // Traduction vocale : capacité figée à la création. La disponibilité reflète
     // le service injecté, absent tant qu'aucun fournisseur n'est câblé.
@@ -388,7 +455,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     }
     // Visio face-à-face : capacité figée à la création, pensée pour les séances
     // à deux ; le serveur ne garde aucun état au-delà du relais.
-    if (webcam) room.webcam = Object.freeze({ enabled: true });
+    if (webcam) room.webcam = Object.freeze(iceServers ? { enabled: true, iceServers } : { enabled: true });
     room.engine.load(duration); rooms.set(room.id, room);
     record(room, { type: 'create', probe: room.probe, movie: movieId, voice: !!voice, webcam: !!webcam,
       languages: [...room.languages], minBuffer: room.engine.minBuffer, lowBuffer: room.engine.lowBuffer,
@@ -487,7 +554,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       // leur flux au nouveau venu, qui se signale à eux pour renégocier.
       if (room.webcam) {
         for (const other of room.clients) {
-          if (other === ws || other.readyState !== WebSocket.OPEN) continue;
+          if (other === ws || other.session === ws.session || other.superseded || other.readyState !== WebSocket.OPEN) continue;
           if (other.webcamActive) ws.send(JSON.stringify({ type: 'webcam', action: 'status', from: other.memberId, name: other.displayName, active: true }));
           other.send(JSON.stringify({ type: 'webcam', action: 'peer-joined', from: ws.memberId, name: ws.displayName }));
           record(room, { type: 'webcam', kind: 'peer-joined', from: ws.memberId, to: other.memberId });
@@ -497,6 +564,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         ua: request.headers['user-agent'], ip: request.socket.remoteAddress,
         sockets: [...room.clients].filter(client => client.session === session).length,
         sessions: countSessions(room), members: room.engine.members.size });
+      room.movieCache = null;
       broadcast(room);
       ws.on('pong', () => { ws.alive = true; });
       ws.on('error', () => {});
@@ -608,9 +676,12 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         // destinataire et sa vignette retombe sur l'attente. Un socket supplanté
         // (reconnexion de la même session) n'annonce rien : le pair est toujours
         // là, derrière son socket neuf, et sa vignette doit rester en place.
+        if (room.clients.size === 0) room.movieCache = null;
         if (room.webcam && ![...room.clients].some(client => client.session === ws.session)) {
           const left = JSON.stringify({ type: 'webcam', action: 'peer-left', from: id });
-          for (const client of room.clients) if (client.readyState === WebSocket.OPEN) client.send(left);
+          for (const client of room.clients) {
+            if (client.readyState === WebSocket.OPEN && !client.superseded) client.send(left);
+          }
           record(room, { type: 'webcam', kind: 'peer-left', from: id });
         }
         broadcast(room);
@@ -618,7 +689,13 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     });
   });
 
-  const tick = () => { for (const room of rooms.values()) { room.engine.tick(); broadcast(room); } };
+  const tick = () => {
+    for (const room of rooms.values()) {
+      const { changed } = room.engine.tick();
+      if (room.clients.size === 0 && !changed) continue;
+      broadcast(room);
+    }
+  };
   const sweep = () => {
     for (const room of rooms.values()) {
       if (room.expires <= Date.now()) {
@@ -651,7 +728,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       expires: room.expires, participants: countSessions(room),
       link: `${origin}/#invite=${room.code}` })),
     setMovie(room, movie) {
-      room.movieId = movie.id; room.engine.load(movie.duration);
+      room.movieId = movie.id; room.movieCache = null; room.engine.load(movie.duration);
       record(room, { type: 'movie', movie: movie.id, duration: movie.duration });
       broadcast(room);
     },

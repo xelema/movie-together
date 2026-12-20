@@ -51,7 +51,7 @@ test('the voice capability is frozen at creation and absent from ordinary rooms'
 });
 
 test('the webcam capability is frozen at creation and absent from ordinary rooms', async t => {
-  const hub = stubHub();
+  const hub = stubHub({}, { env: {} });
   t.after(() => hub.close());
   const plain = hub.create({ movieId: 'movie', duration: 100, code: 'plain-room' });
   const faced = hub.create({ movieId: 'movie', duration: 100, code: 'cam-room', webcam: true });
@@ -59,6 +59,20 @@ test('the webcam capability is frozen at creation and absent from ordinary rooms
   const webcam = hub.state(faced).webcam;
   assert.deepEqual(webcam, { enabled: true });
   assert.ok(Object.isFrozen(webcam));
+
+  // Invalid WEBRTC_ICE_SERVERS JSON falls back cleanly to default { enabled: true }.
+  const bad = stubHub({}, { env: { WEBRTC_ICE_SERVERS: '{bad json' } });
+  t.after(() => bad.close());
+  const badRoom = bad.create({ movieId: 'movie', duration: 100, code: 'bad-ice', webcam: true });
+  assert.deepEqual(bad.state(badRoom).webcam, { enabled: true });
+
+  // Valid WEBRTC_ICE_SERVERS JSON is exposed and frozen in room.webcam.iceServers.
+  const servers = [{ urls: ['turn:turn.example.com:3478'], username: 'u', credential: 'p' }];
+  const turned = stubHub({}, { env: { WEBRTC_ICE_SERVERS: JSON.stringify(servers) } });
+  t.after(() => turned.close());
+  const turnRoom = turned.create({ movieId: 'movie', duration: 100, code: 'turn-room', webcam: true });
+  assert.deepEqual(turned.state(turnRoom).webcam, { enabled: true, iceServers: servers });
+  assert.ok(Object.isFrozen(turned.state(turnRoom).webcam.iceServers));
 });
 
 // A real hub on a real server, with sockets carrying a fake session cookie
@@ -165,4 +179,131 @@ test('the last socket of a session leaving still pauses the séance', async t =>
   await until(() => room.clients.size === 1, { label: 'bob gone' });
   assert.equal(room.engine.wantsPlay, false);
   assert.equal(room.engine.phase, 'paused');
+});
+
+test('webcam signaling never echoes to same-session or superseded sockets', async t => {
+  const sessions = new Map();
+  const sessionFor = request => {
+    const name = /s=([\w-]+)/.exec(request.headers.cookie ?? '')?.[1];
+    if (!name) return null;
+    if (!sessions.has(name)) sessions.set(name, { name, admin: false, expires: Date.now() + 3600_000 });
+    return sessions.get(name);
+  };
+  const servers = [{ urls: 'turn:turn.example.com:3478', username: 'u', credential: 'p' }];
+  const hub = stubHub({}, { sessionFor, canAccess: () => true, movieFor: () => ({ id: 'movie', title: 'm' }),
+    env: { WEBRTC_ICE_SERVERS: JSON.stringify(servers) } });
+  const server = http.createServer();
+  hub.attach(server);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const room = hub.create({ movieId: 'movie', duration: 100, code: 'cam-self', webcam: true });
+  const sockets = [];
+  t.after(async () => { sockets.forEach(s => s.terminate()); await hub.close(); server.close(); });
+  const open = session => new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws?room=${room.id}`,
+      { headers: { Origin: 'http://localhost', Cookie: `s=${session}` } });
+    sockets.push(ws);
+    ws.webcam = []; ws.pongs = 0;
+    ws.on('message', data => {
+      const m = JSON.parse(data);
+      if (m.type === 'welcome') { ws.id = m.id; ws.welcome = m; resolve(ws); }
+      if (m.type === 'webcam') ws.webcam.push(m);
+      if (m.type === 'pong') ws.pongs++;
+    });
+    ws.on('error', reject);
+  });
+  const settle = async ws => {
+    const before = ws.pongs;
+    ws.send(JSON.stringify({ type: 'ping', sentAt: Date.now() }));
+    await until(() => ws.pongs > before, { socket: ws, label: 'pong' });
+  };
+
+  const a1 = await open('alice');
+  assert.deepEqual(a1.welcome.webcam, { enabled: true, iceServers: servers });
+  const b = await open('bob');
+  await until(() => a1.webcam.some(m => m.action === 'peer-joined' && m.from === b.id), { socket: a1, label: 'b joined' });
+  a1.send(JSON.stringify({ type: 'webcam', action: 'status', active: true }));
+  await until(() => b.webcam.some(m => m.action === 'status' && m.from === a1.id), { socket: b, label: 'a1 status' });
+
+  // Alice reconnects under the same session while a1 is still open and superseded.
+  a1.webcam.length = 0;
+  b.webcam.length = 0;
+  const a2 = await open('alice');
+  await until(() => b.webcam.some(m => m.action === 'peer-joined' && m.from === a2.id), { socket: b, label: 'a2 joined' });
+  await settle(a2);
+  await settle(b);
+  assert.equal(a1.webcam.length, 0);
+  assert.equal(a2.webcam.some(m => m.from === a1.id), false);
+
+  // Signaling from a2 reaches bob, never alice's own superseded socket a1.
+  a2.send(JSON.stringify({ type: 'webcam', action: 'status', active: true }));
+  a2.send(JSON.stringify({ type: 'webcam', action: 'signal', signal: { description: { type: 'offer', sdp: 'v=0' } } }));
+  await until(() => b.webcam.some(m => m.action === 'signal' && m.from === a2.id), { socket: b, label: 'a2 signal' });
+  await settle(a2);
+  assert.equal(a1.webcam.length, 0);
+
+  // A signal from bob addressed to alice's superseded memberId reroutes to a2, not a1.
+  b.send(JSON.stringify({ type: 'webcam', action: 'signal', to: a1.id, signal: { candidate: { candidate: 'to-live' } } }));
+  await until(() => a2.webcam.some(m => m.action === 'signal' && m.signal?.candidate?.candidate === 'to-live'),
+    { socket: a2, label: 'rerouted to live' });
+  assert.equal(a1.webcam.length, 0);
+});
+
+test('tick skips idle empty rooms and broadcast caches movieFor and serializes only needed roles', async t => {
+  let movieCalls = 0;
+  let movieTitle = 'First Film';
+  const sessions = new Map();
+  const sessionFor = request => {
+    const name = /s=([\w-]+)/.exec(request.headers.cookie ?? '')?.[1];
+    if (!name) return null;
+    if (!sessions.has(name)) sessions.set(name, { name, admin: name === 'admin', expires: Date.now() + 3600_000 });
+    return sessions.get(name);
+  };
+  const hub = stubHub({ tickMs: 40 }, {
+    sessionFor, canAccess: () => true,
+    movieFor: id => { movieCalls++; return { id, title: movieTitle }; },
+  });
+  const server = http.createServer();
+  hub.attach(server);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const room = hub.create({ movieId: 'movie-1', duration: 100, code: 'perf-room' });
+  const sockets = [];
+  t.after(async () => { sockets.forEach(s => s.terminate()); await hub.close(); server.close(); });
+
+  // Empty room ticks skip broadcast and never invoke movieFor.
+  await new Promise(resolve => setTimeout(resolve, 140));
+  assert.equal(movieCalls, 0);
+
+  const open = session => new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws?room=${room.id}`,
+      { headers: { Origin: 'http://localhost', Cookie: `s=${session}` } });
+    sockets.push(ws);
+    ws.states = [];
+    ws.on('message', data => {
+      const m = JSON.parse(data);
+      if (m.type === 'welcome') { ws.id = m.id; resolve(ws); }
+      if (m.type === 'state') ws.states.push(m);
+    });
+    ws.on('error', reject);
+  });
+
+  // Guest-only room receives guest payload (no diagnostics) and caches movieFor across ticks.
+  const guest = await open('guest');
+  await until(() => guest.states.length >= 3, { socket: guest, label: 'guest ticks' });
+  assert.equal(movieCalls, 1);
+  assert.equal('reason' in guest.states.at(-1).members[0], false);
+  assert.equal(guest.states.at(-1).movie.title, 'First Film');
+
+  // Admin connects: cache refreshes once on connect, admin receives full diagnostics, ticks keep cache.
+  const admin = await open('admin');
+  await until(() => admin.states.length >= 3, { socket: admin, label: 'admin ticks' });
+  assert.equal(movieCalls, 2);
+  assert.equal('reason' in admin.states.at(-1).members[0], true);
+  assert.equal('reason' in guest.states.at(-1).members[0], false);
+
+  // Switching the movie invalidates the cache immediately.
+  movieTitle = 'Second Film';
+  hub.setMovie(room, { id: 'movie-2', duration: 120 });
+  await until(() => guest.states.at(-1)?.movie?.id === 'movie-2', { socket: guest, label: 'new movie' });
+  assert.equal(movieCalls, 3);
+  assert.equal(guest.states.at(-1).movie.title, 'Second Film');
 });
