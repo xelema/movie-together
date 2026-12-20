@@ -19,6 +19,8 @@ services:
       LOG_MEDIA: ${LOG_MEDIA:-0}
     volumes:
       - ${MEDIA_DIR:-movie-data}:/data
+    cpus: '1.5'
+    mem_limit: 2g
     expose:
       - '3000'
     read_only: true
@@ -50,11 +52,11 @@ services:
     ports:
       - '80:80'
       - '443:443'
-      - '443:443/udp'
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
+    mem_limit: 512m
     depends_on:
       app:
         condition: service_healthy

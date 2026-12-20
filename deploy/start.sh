@@ -18,7 +18,6 @@ if [[ ! -e .env ]]; then
 fi
 
 args=(-f compose.yaml)
-if [[ ${BBR:-0} == 1 ]]; then args+=(-f compose.bbr.yaml); fi
 docker compose "${args[@]}" config --quiet
 docker compose "${args[@]}" up -d --build --wait --wait-timeout 180
 docker compose "${args[@]}" ps

@@ -33,3 +33,10 @@ korean-coach.duckdns.org {
 draftline-xxx.duckdns.org {
     reverse_proxy draftline-api:8080
 }
+
+# unfilled-demo partage ce proxy : le service `unfilled-demo` est joint au
+# reseau movie-together_default.
+unfilled-demo.duckdns.org {
+    header X-Robots-Tag "noindex, nofollow"
+    reverse_proxy unfilled-demo:80
+}
