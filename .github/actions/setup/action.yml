@@ -34,6 +34,9 @@ runs:
         sudo install -m 755 "$asset/bin/ffmpeg" "$asset/bin/ffprobe" /usr/local/bin/
     - run: npm ci
       shell: bash
+      env:
+        # Otherwise the onnxruntime-node postinstall downloads 236 MB of CUDA libraries that nothing loads.
+        ONNXRUNTIME_NODE_INSTALL: skip
     - name: Install browser
       if: inputs.browser != ''
       shell: bash
