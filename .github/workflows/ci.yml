@@ -2,11 +2,10 @@ name: Checks
 on:
   push:
     branches: [main]
-    # Documentation seule : la suite e2e (14 min de 2 vCPU partages avec la prod)
-    # ne dit rien d'un fichier markdown. Aucun filtre sur e2e/, src/, public/ ni
-    # .github/ : c'est exactement ce que la suite verifie. Un changement de doc
-    # ne declenche donc pas le Deploy (workflow_run sur Checks) : l'image reste
-    # sur le commit precedent, sans effet sur l'application servie.
+    # Documentation seule : la suite ne dit rien d'un fichier markdown. Aucun filtre
+    # sur e2e/, src/, public/ ni .github/, c'est exactement ce qu'elle verifie. Un
+    # changement de doc ne declenche donc pas le Deploy (workflow_run sur Checks) :
+    # l'image reste sur le commit precedent, sans effet sur l'application servie.
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -19,29 +18,26 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
-  # Le garde-fou du marqueur [skip-e2e] resout la PR depuis le commit de merge et
-  # lit la conclusion de son Checks : sans ces deux lectures, l'appel d'API
-  # repond 403 et le garde-fou tombe au lieu de laisser la suite tourner.
-  pull-requests: read
-  actions: read
+# Runners heberges par GitHub : gratuits et illimites sur un depot public. Sur le
+# runner self-hosted, le code d'un fork tournerait sur la VM de prod.
 jobs:
-  test:
-    # Runner heberge par GitHub : gratuit et illimite sur un depot public, et ses
-    # 4 vCPU ne se disputent plus la machine de production. Le garder sur le
-    # runner self-hosted ferait tourner du code de fork sur la VM de prod.
+  # Un merge dont l'arbre est deja celui que la CI de PR a verifie peut sauter la
+  # suite e2e : ce garde-fou refuse le raccourci si main a derive.
+  guard:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[skip-e2e]')
     runs-on: ubuntu-24.04
-    # La suite e2e dure ~13 min sur 2 vCPU partages ; 40 min couvrent un
-    # ralentissement du runner, et un job annule sur le commit de merge saute le
-    # deploiement (il exige un Checks vert).
-    timeout-minutes: 40
-    env:
-      # Un merge dont l'arbre est deja celui que la CI de PR a verifie peut sauter
-      # la suite : le garde-fou ci-dessous refuse le raccourci si main a derive.
-      SKIP_E2E: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[skip-e2e]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Resoudre la PR depuis le commit de merge et lire la conclusion de son Checks :
+      # sans ces deux lectures, l'appel d'API repond 403.
+      pull-requests: read
+      actions: read
+    outputs:
+      skip: ${{ steps.verified.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
       - name: Verifier que le merge est bien celui qui a ete teste
-        if: env.SKIP_E2E == 'true'
         id: verified
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,45 +90,68 @@ jobs:
           fi
           echo "skip=true" >> "$GITHUB_OUTPUT"
           echo "arbre identique a celui verifie par la PR #$pr : suite e2e sautee"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-      - name: Install ffmpeg
-        run: |
-          # The apt build ships the codec libraries browsers dlopen for playback; the pinned
-          # static build shadows it on PATH and is what the application and tests exercise.
-          sudo apt-get update && sudo apt-get install -y ffmpeg xvfb libgl1-mesa-dri libegl-mesa0 libglx-mesa0 pulseaudio
-          # Same pinned build as the Dockerfile, picked per runner architecture.
-          # Use a monthly BtbN snapshot (end-of-month tags are retained permanently; daily tags expire after 14 days).
-          case "$(uname -m)" in
-            x86_64)  asset=ffmpeg-n8.1.2-50-g1a748fe2cd-linux64-gpl-8.1;    sha=c733b4b2951e5957e15505f788b2c65a7a41b6da4b289e295852cc38079b4d2b ;;
-            aarch64) asset=ffmpeg-n8.1.2-50-g1a748fe2cd-linuxarm64-gpl-8.1; sha=ae5da4f51b9052390f414005f8ab26c1eed1268f327cce7cb79aa076b29bd66e ;;
-            *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
-          esac
-          # Un repertoire temporaire par run : rien ne survit d'une execution a
-          # l'autre, le binaire est donc installe a chaque passage.
-          tmp=$(mktemp -d)
-          curl -fsSL "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/$asset.tar.xz" -o "$tmp/ffmpeg.tar.xz"
-          echo "$sha  $tmp/ffmpeg.tar.xz" | sha256sum -c -
-          tar -xJf "$tmp/ffmpeg.tar.xz" -C "$tmp"
-          sudo install -m 755 "$tmp/$asset/bin/ffmpeg" "$tmp/$asset/bin/ffprobe" /usr/local/bin/
-          rm -rf "$tmp"
-      - run: npm ci
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
       - run: npm test
-      # La suite, et son installation, ne tournent pas quand le marqueur atteste que
-      # l'arbre est celui que la CI de PR a deja verifie (le garde-fou ci-dessus a
-      # refuse le raccourci sinon).
-      - run: npx playwright install --with-deps chromium firefox webkit
-        if: steps.verified.outputs.skip != 'true'
-      - run: |
-          pulseaudio --start --exit-idle-time=-1 || true
-          xvfb-run -a npm run test:e2e
-        if: steps.verified.outputs.skip != 'true'
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
       - run: docker build -t movie-night:test .
+  e2e:
+    needs: guard
+    # Le garde-fou est lui-meme saute hors d'un merge marque, et peut tomber en
+    # panne. Dans les deux cas sa sortie est vide et la suite tourne.
+    if: ${{ !cancelled() && needs.guard.outputs.skip != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+        # watch.spec.js est une seule chaine de tests en serie, plus de la moitie du
+        # temps de Chromium. "rest" est son complement exact : un nouveau fichier de
+        # test y entre sans qu'il faille le declarer ici.
+        group: [watch, rest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          browser: ${{ matrix.browser }}
+      - name: Run e2e tests
+        env:
+          BROWSER: ${{ matrix.browser }}
+          FILTER: ${{ matrix.group == 'watch' && '--grep' || '--grep-invert' }}
+        run: |
+          pulseaudio --start --exit-idle-time=-1 || true
+          xvfb-run -a npm run test:e2e -- --project="$BROWSER" --reporter=list "$FILTER" watch.spec.js
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: browser-test-results
+          name: browser-test-results-${{ matrix.browser }}-${{ matrix.group }}
           path: test-results/
           retention-days: 7
+  # La conclusion du run decide du deploiement (deploy.yml) et sert de preuve au
+  # garde-fou. Un job saute ne la fait pas rougir : sans ce controle, une suite e2e
+  # sautee par erreur donnerait un Checks vert.
+  checks:
+    needs: [guard, unit, docker, e2e]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verifier le resultat de chaque job
+        env:
+          UNIT: ${{ needs.unit.result }}
+          DOCKER: ${{ needs.docker.result }}
+          E2E: ${{ needs.e2e.result }}
+          SKIP: ${{ needs.guard.outputs.skip }}
+        run: |
+          echo "unit=$UNIT docker=$DOCKER e2e=$E2E skip=${SKIP:-false}"
+          if [ "$SKIP" = true ]; then expected=skipped; else expected=success; fi
+          [ "$UNIT" = success ] && [ "$DOCKER" = success ] && [ "$E2E" = "$expected" ]
