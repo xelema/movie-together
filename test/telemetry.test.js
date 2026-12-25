@@ -13,11 +13,18 @@ test('probe rooms persist across restarts, accept telemetry and stay open', { ti
   await mkdir(path.join(dataDir, 'movies', movieId), { recursive: true });
   await writeFile(path.join(dataDir, 'movies', movieId, 'movie.json'),
     JSON.stringify({ id: movieId, title: 'Film test', status: 'ready', duration: 120 }));
-  const sockets = [];
-  t.after(async () => { sockets.forEach(socket => socket.terminate()); await rm(dataDir, { recursive: true, force: true }); });
+  const sockets = [], instances = [];
+  // One hook for everything: when a hook throws, node:test skips the next ones,
+  // and a server left listening keeps the whole run alive.
+  t.after(async () => {
+    sockets.forEach(socket => socket.terminate());
+    for (const instance of instances) await instance.close();
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5 });
+  });
 
   const boot = async () => {
     const instance = createApplication({ dataDir, password: 'test-password-long-enough', origin, env: {} });
+    instances.push(instance);
     await new Promise(resolve => instance.server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${instance.server.address().port}`;
     const request = (url, { cookie, method = 'GET', body } = {}) => fetch(base + url, {
@@ -79,7 +86,6 @@ test('probe rooms persist across restarts, accept telemetry and stay open', { ti
 
   // Second boot: the probe room is recreated under the same code, the plain one is gone.
   const second = await boot();
-  t.after(() => second.instance.close());
   const relisted = await (await second.request('/api/rooms', { cookie: second.cookie })).json();
   assert.deepEqual(relisted.map(room => room.code), ['avant-premiere']);
   assert.equal((await second.request('/api/join', { method: 'POST', body: { code: 'seance-normale' } })).status, 404);
