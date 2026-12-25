@@ -448,9 +448,10 @@ test('track and settings choices stay viewer-local while only the transport move
     // The reported failure was a showing track whose cues never activated.
     await expect.poll(() => guest.locator('#video').evaluate(video => Array.from(video.textTracks).filter(track => ['subtitles', 'captions'].includes(track.kind))[0].activeCues?.length ?? 0)).toBeGreaterThan(0);
     await expectSubtitleSize(guest);
-    // Opening the overlay must never apply an image filter to video or an ancestor.
+    // Opening the overlay must never apply an image filter to the picture or an ancestor.
+    // Under the HDR shader the picture is the canvas: Chromium keeps the video itself transparent.
     for (const page of [host, guest]) expect(await page.locator('#video').evaluate(video => {
-      for (let node = video; node; node = node.parentElement) {
+      for (let node = document.querySelector('.color-canvas') ?? video; node; node = node.parentElement) {
         const style = getComputedStyle(node);
         if (style.filter !== 'none' || style.opacity !== '1' || style.mixBlendMode !== 'normal') return false;
       }
