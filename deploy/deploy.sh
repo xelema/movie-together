@@ -6,10 +6,10 @@
 #   bash deploy/deploy.sh
 #
 # Hotes : variable SSH_HOST (liste separee par des espaces), sinon lus dans
-# .env via PROD_SSH_HOST (Amsterdam) et SEOUL_SSH_HOST (Seoul).
+# .env via PROD_SSH_HOST.
 #
 # Options via variables d'environnement :
-#   SSH_HOST    un ou plusieurs hotes (defaut : .env PROD_SSH_HOST + SEOUL_SSH_HOST)
+#   SSH_HOST    un ou plusieurs hotes (defaut : .env PROD_SSH_HOST)
 #   SSH_KEY     cle privee            (defaut : .env PROD_SSH_KEY, sinon ~/.ssh/id_rsa)
 #   REMOTE_DIR  dossier sur la VM     (defaut : movie-together, relatif au home)
 #   PUSH_ENV    fichier local envoye comme .env distant (un seul hote a la fois)
@@ -31,12 +31,10 @@ sh_quote() {
   printf "'%s'" "${1//"$sq"/$q}"
 }
 
-# SSH_HOST explicite est pris tel quel ; sinon la liste par defaut vient de .env.
+# SSH_HOST explicite est pris tel quel, sinon l'hote par defaut vient de .env.
 if [[ -z ${SSH_HOST:-} ]]; then
   SSH_HOST=$(env_var SSH_HOST .env.production)
   SSH_HOST=${SSH_HOST:-$(env_var PROD_SSH_HOST .env)}
-  SEOUL_HOST=$(env_var SEOUL_SSH_HOST .env)
-  [[ -n $SEOUL_HOST ]] && SSH_HOST="${SSH_HOST:+$SSH_HOST }$SEOUL_HOST"
 fi
 [[ -n ${SSH_HOST// /} ]] || { echo "SSH_HOST requis : SSH_HOST=ubuntu@192.0.2.10 bash deploy/deploy.sh" >&2; exit 1; }
 SSH_KEY=${SSH_KEY:-$(env_var PROD_SSH_KEY .env)}
