@@ -110,6 +110,20 @@ test('hdr content follows the screen: shader on sdr, native on hdr, force shader
     await page.evaluate(() => window.__hdr.set(true));
     await expect.poll(() => page.evaluate(() => window.player?.hdrScreen.matches === true && !!window.player?.colorRenderer)).toBe(true);
     await expect(page.locator('.color-canvas')).toHaveAttribute('data-ready', 'true');
+    // Chaque image decodee atteint le canvas : cadence sur rVFC, le rendu perdait
+    // celles dont le rappel manquait (jusqu'a 59 % sous Firefox).
+    await expect.poll(() => page.evaluate(() => window.player?.activated && window.player.clock.ready)).toBe(true);
+    await page.evaluate(() => window.player.togglePlayback());
+    await expect.poll(() => page.locator('#video').evaluate(video => video.currentTime), { timeout: 20_000 }).toBeGreaterThan(1);
+    const { decoded, drawn } = await page.evaluate(async () => {
+      const read = () => [document.getElementById('video').getVideoPlaybackQuality().totalVideoFrames, window.player.colorRenderer.drawn];
+      const [frames, draws] = read();
+      await new Promise(resolve => setTimeout(resolve, 4000));
+      const [lastFrame, lastDraw] = read();
+      return { decoded: lastFrame - frames, drawn: lastDraw - draws };
+    });
+    expect(decoded).toBeGreaterThan(20);
+    expect(drawn).toBeGreaterThanOrEqual(decoded - 2);
   } finally {
     await context.close().catch(() => {});
   }

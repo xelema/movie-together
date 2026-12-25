@@ -586,11 +586,13 @@ export async function nativeHdrPipeline(rendition, bitrate) {
 
 // Wait briefly for the browser to restore a lost WebGL context before failing playback.
 const CONTEXT_RESTORE_MS = 2000;
+// Chrome, Edge et les autres navigateurs Chromium annoncent tous ce fabricant.
+const chromium = () => globalThis.navigator?.vendor === 'Google Inc.';
 
 export class ColorRenderer {
   constructor(video, color, onFailure, onEvent) {
     this.video = video; this.onFailure = onFailure; this.onEvent = onEvent;
-    this.listeners = []; this.disposed = false; this.failed = false; this.contextLost = false; this.sampling = false;
+    this.listeners = []; this.disposed = false; this.failed = false; this.contextLost = false;
     this.contextRestoreMs = CONTEXT_RESTORE_MS;
     // Compteurs lus par la télémétrie : tirages réussis, erreurs de draw().
     this.drawn = 0; this.errors = 0;
@@ -605,6 +607,7 @@ export class ColorRenderer {
     try {
       this.initGL();
       video.parentElement.append(this.canvas, this.captions);
+      this.showNative(false);
       this.listen(this.canvas, 'webglcontextlost', event => {
         event.preventDefault();
         this.contextLost = true;
@@ -613,6 +616,7 @@ export class ColorRenderer {
         clearTimeout(this.retryTimer);
         clearTimeout(this.restoreTimer);
         this.stopLoop();
+        this.showNative(true);
         this.emit({ ctx: 'lost' });
         this.restoreTimer = setTimeout(() => {
           this.restoreTimer = undefined;
@@ -631,12 +635,13 @@ export class ColorRenderer {
           this.contextLost = false;
           this.failed = false;
           this.drawErrors = 0;
-          this.lastPresentedFrames = undefined;
           this.lastTotalFrames = undefined;
           this.lastTime = undefined;
+          this.lastStamp = undefined;
+          this.showNative(false);
           this.emit({ ctx: 'restored' });
           this.draw();
-          if (this.sampling) this.sampled(); else this.startLoop();
+          this.startLoop();
         } catch (error) {
           this.failed = true;
           this.emit({ ctx: 'restore-failed', reason: error.message });
@@ -647,11 +652,14 @@ export class ColorRenderer {
       // Une frame déjà présentée est sautée : un seek ou un changement de flux
       // repart d'un compteur vierge pour forcer le rendu de la frame suivante.
       for (const event of ['seeked', 'resize']) this.listen(video, event, () => {
-        this.lastPresentedFrames = undefined; this.lastTotalFrames = undefined; this.lastTime = undefined; this.draw();
+        this.lastTotalFrames = undefined; this.lastTime = undefined; this.lastStamp = undefined; this.draw();
       });
       // video.play() met ~80-250 ms à amorcer le décodeur : aucune sonde GPU
       // synchrone pendant la reprise, le pipeline reste sans stall.
       for (const event of ['play', 'playing']) this.listen(video, event, () => { this.resumeGraceUntil = performance.now() + 2500; });
+      // Chrome tient la vidéo transparente pour invisible et n'en renouvelle les
+      // images que 250 ms après play() : un rappel rVFC redemandé là la réveille.
+      this.listen(video, 'play', () => this.watchFrames());
       this.resizeObserver = new ResizeObserver(([entry]) => {
         this.displayWidth = entry.contentRect.width; this.displayHeight = entry.contentRect.height; this.draw();
       });
@@ -660,11 +668,9 @@ export class ColorRenderer {
       this.listen(video.textTracks, 'change', () => this.updateCaptions());
       this.listen(video.textTracks, 'addtrack', event => this.watchTrack(event.track));
       for (const track of video.textTracks) this.watchTrack(track);
-      // Chrome perd des rappels rVFC quand la cadence du film approche celle de
-      // l'écran (60p sur 60 Hz : ~42 images/s). Au-delà de ~37 i/s le rendu
-      // bascule sur une boucle requestAnimationFrame dédupliquée.
-      this.sampleVotes = 0;
-      this.startLoop(true);
+      this.watchFrames();
+      this.draw(false);
+      this.startLoop();
     } catch (error) { this.dispose(); throw error; }
   }
   initGL() {
@@ -774,60 +780,60 @@ export class ColorRenderer {
       if ('drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'srgb';
     } finally { for (const shader of shaders) gl.deleteShader(shader); }
   }
-  startLoop(immediate = false) {
-    this.stopLoop();
-    const frame = (now, metadata) => {
-      if (this.disposed || this.failed || this.contextLost) return;
-      this.draw(false, metadata?.presentedFrames);
-      if (this.fastFilm(metadata?.mediaTime)) { this.sampled(); return; }
-      this.callback = this.video.requestVideoFrameCallback ? this.video.requestVideoFrameCallback(frame) : requestAnimationFrame(frame);
-    };
-    if (immediate) frame();
-    else this.callback = this.video.requestVideoFrameCallback ? this.video.requestVideoFrameCallback(frame) : requestAnimationFrame(frame);
+  // Même couverte par le canvas opaque, la vidéo HDR native était recomposée par
+  // Chrome au passage en plein écran, et l'image gelait 2 s le temps qu'il compile
+  // sa propre conversion. L'opacité nulle la sort de la composition et laisse
+  // passer les clics, quand visibility: hidden faisait sauter des images. Réservé à
+  // Chromium, seul à figer.
+  showNative(on) {
+    if (chromium()) this.video.style.opacity = on ? '' : '0';
   }
-  stopLoop() {
-    if (this.callback !== undefined) {
-      if (this.video.cancelVideoFrameCallback) this.video.cancelVideoFrameCallback(this.callback);
-      else cancelAnimationFrame(this.callback);
-      this.callback = undefined;
-    }
-    if (this.raf !== undefined) {
-      cancelAnimationFrame(this.raf);
-      this.raf = undefined;
-    }
+  watchFrames() {
+    const { video } = this;
+    video.cancelVideoFrameCallback?.(this.callback);
+    this.callback = video.requestVideoFrameCallback?.(() => { this.presented = true; this.watchFrames(); });
   }
-  fastFilm(mediaTime) {
-    if (!Number.isFinite(mediaTime)) return false;
-    const step = mediaTime - this.lastMediaTime;
-    this.lastMediaTime = mediaTime;
-    if (!(step > 0 && step < 0.1)) return false;
-    const steps = this.frameSteps ??= new Float64Array(16);
-    const count = this.frameStepCount ?? 0;
-    steps[this.frameStepIndex ?? 0] = step;
-    this.frameStepIndex = ((this.frameStepIndex ?? 0) + 1) & 15;
-    this.frameStepCount = count < 16 ? count + 1 : 16;
-    if (this.frameStepCount < 16) return false;
-    const sorted = this.frameStepsSorted ??= new Float64Array(16);
-    sorted.set(steps);
-    sorted.sort();
-    // Require at least half of the last 16 intervals below 27 ms (>37 fps) across
-    // 15 consecutive callbacks so isolated jitter on 24p/30p cannot latch sampled mode.
-    if (sorted[7] < 0.027) {
-      this.sampleVotes = (this.sampleVotes || 0) + 1;
-      return this.sampleVotes >= 15;
-    }
-    this.sampleVotes = 0;
-    return false;
+  // Instant exact, en microsecondes, de l'image que texImage2D lirait maintenant.
+  // Firefox 162 le donne en secondes entières, qui ne distinguent rien : écarté.
+  frameStamp() {
+    if (typeof VideoFrame !== 'function') return undefined;
+    try {
+      const frame = new VideoFrame(this.video), { timestamp } = frame;
+      frame.close();
+      if (timestamp > this.video.currentTime + 1) return timestamp;
+    } catch { }
   }
-  sampled() {
-    this.sampling = true;
+  // La vidéo montre-t-elle encore l'image du dernier tirage ? L'instant exact tranche.
+  // Sans lui, le compteur d'images peut bouger en retard ou une seule fois pour deux
+  // images, et rVFC omet des rappels : on les réunit, et on retire quand l'image
+  // suivante est due. Ces indices évitent aussi de lire l'instant à chaque tour, sauf
+  // sous Chromium : la lecture y est gratuite et les indices trop en retard.
+  sameFrame(total, now) {
+    const age = now - this.countedAt;
+    const hint = this.presented || total !== this.lastTotalFrames
+      || (total ? age >= .75 * this.period && age < 4 * this.period : this.lastTime !== this.video.currentTime);
+    if (!hint && !chromium()) return true;
+    this.stamp = this.frameStamp();
+    if (this.stamp === undefined || this.lastStamp === undefined) return !hint;
+    // Un rappel l'emporte sur un instant qui n'aurait pas bougé, l'image ne peut pas
+    // rester figée. Ceux de Chromium arrivent un rafraîchissement après l'image.
+    return this.stamp === this.lastStamp && (chromium() || !this.presented);
+  }
+  // Un tirage au plus par rafraîchissement d'écran, dédupliqué par draw(). Cadencer
+  // le rendu sur les seuls rappels rVFC perdait chaque image dont le rappel manquait :
+  // 22 % d'un film 24p à 60 Hz et 59 % d'un film 60p sous Firefox.
+  startLoop() {
     this.stopLoop();
     const tick = () => {
       if (this.disposed || this.failed || this.contextLost) return;
       this.raf = requestAnimationFrame(tick);
-      if (!this.video.paused) this.draw(false);
+      if (!this.video.paused || this.presented) this.draw(false);
     };
     this.raf = requestAnimationFrame(tick);
+  }
+  stopLoop() {
+    cancelAnimationFrame(this.raf);
+    this.raf = undefined;
   }
   listen(target, event, handler) { target.addEventListener(event, handler); this.listeners.push(() => target.removeEventListener(event, handler)); }
   watchTrack(track) { this.listen(track, 'cuechange', () => this.updateCaptions()); this.updateCaptions(); }
@@ -902,7 +908,7 @@ export class ColorRenderer {
     gl.uniform1f(u.main.recovery, this.recovery > 0 ? this.recovery : 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
-  draw(force = true, presentedFrames) {
+  draw(force = true) {
     const { video, gl, canvas } = this;
     if (this.disposed || this.failed || this.contextLost || document.hidden || video.readyState < 2 || !video.videoWidth || video.seeking) return;
     try {
@@ -913,16 +919,11 @@ export class ColorRenderer {
       const width = Math.max(1, Math.round(video.videoWidth * scale)), height = Math.max(1, Math.round(video.videoHeight * scale));
       const resized = canvas.width !== width || canvas.height !== height;
       const totalFrames = video.getVideoPlaybackQuality?.().totalVideoFrames;
-      if (!force && !resized) {
-        // Skip already-presented frames in both rVFC and vsync-sampled loops so
-        // 120-240 Hz displays do not re-upload duplicate 4K textures.
-        if (presentedFrames !== undefined) {
-          if (presentedFrames === this.lastPresentedFrames) return;
-        } else if ((typeof totalFrames === 'number' && totalFrames > 0 && totalFrames === this.lastTotalFrames)
-          || (this.lastTime === video.currentTime && (totalFrames === undefined || totalFrames === this.lastTotalFrames))) {
-          return;
-        }
-      }
+      // 120-240 Hz displays must not re-upload duplicate 4K textures.
+      const now = performance.now();
+      this.stamp = undefined;
+      if (!force && !resized && this.sameFrame(totalFrames, now)) { this.presented = false; return; }
+      const stamp = this.stamp ?? this.frameStamp();
       if (resized) {
         const maximum = gl.getParameter(gl.MAX_TEXTURE_SIZE);
         if (video.videoWidth > maximum || video.videoHeight > maximum) throw new Error('Définition vidéo non prise en charge par le rendu des couleurs.');
@@ -933,7 +934,6 @@ export class ColorRenderer {
       if (this.programs?.main) this.render(width, height);
       else { gl.viewport(0, 0, width, height); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
       // Keep error detection without a synchronous GPU round trip on every frame.
-      const now = performance.now();
       // Pendant la reprise (2,5 s après play), aucune sonde synchrone ne doit
       // bloquer le pipeline : getError et readPixels figent le GPU/IPC de Chrome
       // (15-80 ms) et font chuter la reprise sous 24 fps. Dès que l'import
@@ -968,18 +968,24 @@ export class ColorRenderer {
             if (dead !== (this.canvas.style.visibility === 'hidden'))
               try { this.onEvent?.('renderer-hidden', { uniform: dead }); } catch { }
             this.canvas.style.visibility = dead ? 'hidden' : '';
+            this.showNative(dead);
             this.captions.style.display = dead ? 'none' : '';
           } else {
             this.importVerified = true;
             if (this.canvas.style.visibility === 'hidden')
               try { this.onEvent?.('renderer-hidden', { uniform: false }); } catch { }
             this.canvas.style.visibility = '';
+            this.showNative(false);
             this.captions.style.display = '';
           }
         }
       }
-      this.lastTime = video.currentTime; this.lastPresentedFrames = presentedFrames;
-      if (typeof totalFrames === 'number') this.lastTotalFrames = totalFrames;
+      this.lastTime = video.currentTime; this.lastStamp = stamp; this.presented = false;
+      if (totalFrames !== this.lastTotalFrames) {
+        const step = (now - this.countedAt) / (totalFrames - this.lastTotalFrames);
+        if (step > 0 && step < 100) this.period = (this.period ?? step) + (step - (this.period ?? step)) / 16;
+        this.countedAt = now; this.lastTotalFrames = totalFrames;
+      }
       this.drawErrors = 0; this.drawn++;
       if (!this.ready) { this.ready = true; canvas.dataset.ready = 'true'; }
     } catch (error) {
@@ -1005,6 +1011,8 @@ export class ColorRenderer {
     this.disposed = true; clearTimeout(this.retryTimer); clearTimeout(this.restoreTimer); this.listeners.forEach(remove => remove());
     this.resizeObserver?.disconnect();
     this.stopLoop();
+    this.video.cancelVideoFrameCallback?.(this.callback);
+    this.showNative(true);
     if (this.gl) {
       for (const tex of [this.texture, this.toneTex, this.featureTex, this.featureLowTex, this.gamutTex, this.ditherTex])
         if (tex) this.gl.deleteTexture(tex);

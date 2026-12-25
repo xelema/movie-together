@@ -2,6 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ColorRenderer, colorNeedsRenderer, colorParameters, pipeline } from '../public/color-renderer.js';
 
+// Node has no animation frames: the loop is driven by hand where it matters.
+globalThis.requestAnimationFrame ??= () => 1;
+globalThis.cancelAnimationFrame ??= () => {};
+const runAs = (t, vendor) => {
+  Object.defineProperty(globalThis.navigator, 'vendor', { value: vendor, configurable: true });
+  t.after(() => { delete globalThis.navigator.vendor; });
+};
+
 test('only HDR transfers use the colour renderer', () => {
   const needs = color => colorNeedsRenderer({ version: 1, matrix: 'bt709', fullRange: false, bitDepth: 8, peakNits: 1000, ...color });
   // SDR plays through the native video element, whatever its gamut.
@@ -33,7 +41,7 @@ test('renderer sizes to display pixels, limits GPU checks and skips idle frames'
   const renderer = Object.assign(Object.create(ColorRenderer.prototype), {
     canvas: { width: 300, height: 150, dataset: {}, style: {} }, captions: { style: {} },
     displayWidth: 400, displayHeight: 300,
-    video: { readyState: 4, videoWidth: 3840, videoHeight: 2160, currentTime: 1, paused: false },
+    video: { readyState: 4, videoWidth: 3840, videoHeight: 2160, currentTime: 1, paused: false, style: {} },
     gl,
   });
   renderer.draw();
@@ -63,6 +71,7 @@ test('renderer sizes to display pixels, limits GPU checks and skips idle frames'
 });
 
 test('renderer falls back to the native video while the texture import is dead', t => {
+  runAs(t, 'Google Inc.');
   t.mock.method(performance, 'now', () => now);
   const previous = { document: globalThis.document, window: globalThis.window };
   globalThis.document = { hidden: false }; globalThis.window = { devicePixelRatio: 1 };
@@ -77,7 +86,7 @@ test('renderer falls back to the native video while the texture import is dead',
     { get: (target, prop) => (prop in target ? target[prop] : /^[A-Z_0-9]+$/.test(String(prop)) ? 0 : () => {}) });
   const renderer = Object.assign(Object.create(ColorRenderer.prototype), {
     canvas: { width: 800, height: 400, dataset: {}, style: {} }, captions: { style: {} },
-    video: { readyState: 4, videoWidth: 800, videoHeight: 400, currentTime: 1, paused: false },
+    video: { readyState: 4, videoWidth: 800, videoHeight: 400, currentTime: 1, paused: false, style: {} },
     gl,
   });
   renderer.draw();
@@ -85,10 +94,12 @@ test('renderer falls back to the native video while the texture import is dead',
   now = 3000; renderer.draw();
   assert.equal(renderer.canvas.style.visibility, 'hidden');
   assert.equal(renderer.captions.style.display, 'none');
+  assert.equal(renderer.video.style.opacity, '');
   renderer.gl.readPixels = (x, y, w, h, f, t, pixel) => { pixel[0] = x & 255; };
   now = 6000; renderer.draw();
   assert.equal(renderer.canvas.style.visibility, '');
   assert.equal(renderer.captions.style.display, '');
+  assert.equal(renderer.video.style.opacity, '0');
 });
 
 test('a black intro keeps the renderer visible and probing until a real image arrives', t => {
@@ -106,7 +117,7 @@ test('a black intro keeps the renderer visible and probing until a real image ar
     { get: (target, prop) => (prop in target ? target[prop] : /^[A-Z_0-9]+$/.test(String(prop)) ? 0 : () => {}) });
   const renderer = Object.assign(Object.create(ColorRenderer.prototype), {
     canvas: { width: 800, height: 400, dataset: {}, style: {} }, captions: { style: {} },
-    video: { readyState: 4, videoWidth: 800, videoHeight: 400, currentTime: 1, paused: false },
+    video: { readyState: 4, videoWidth: 800, videoHeight: 400, currentTime: 1, paused: false, style: {} },
     gl,
   });
   for (let probe = 0; probe < 10; probe++) {
@@ -143,7 +154,7 @@ test('renderer skips an already-presented frame and stays silent during resume g
   t.mock.method(performance, 'now', () => now);
   const previous = { document: globalThis.document, window: globalThis.window };
   globalThis.document = { hidden: false }; globalThis.window = { devicePixelRatio: 1 };
-  let now = 0, uploads = 0, draws = 0, errors = 0, reads = 0;
+  let now = 0, uploads = 0, draws = 0, errors = 0, reads = 0, totalVideoFrames = 1;
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
@@ -157,23 +168,23 @@ test('renderer skips an already-presented frame and stays silent during resume g
   const renderer = Object.assign(Object.create(ColorRenderer.prototype), {
     canvas: { width: 800, height: 450, dataset: {}, style: {} }, captions: { style: {} },
     displayWidth: 800, displayHeight: 450,
-    video: { readyState: 4, videoWidth: 1920, videoHeight: 1080, currentTime: 1, paused: false,
-      requestVideoFrameCallback: () => 1 },
+    video: { readyState: 4, videoWidth: 1920, videoHeight: 1080, currentTime: 1, paused: false, style: {},
+      getVideoPlaybackQuality: () => ({ totalVideoFrames }) },
     gl,
   });
   // Première frame présentée : upload, rendu et vérification unique de l'import.
-  renderer.draw(false, 1);
+  renderer.draw(false);
   assert.equal(uploads, 1); assert.equal(draws, 1);
   assert.equal(reads, 2); assert.equal(renderer.importVerified, true);
   // La même frame re-présentée ne re-uploade pas la texture ni ne re-dessine.
-  renderer.draw(false, 1);
+  renderer.draw(false);
   assert.equal(uploads, 1); assert.equal(draws, 1);
   // Grace de reprise : aucune sonde synchrone alors qu'un check serait dû.
   renderer.resumeGraceUntil = now + 2500; renderer.lastErrorCheck = now - 3000;
-  renderer.draw(false, 2);
+  totalVideoFrames = 2; renderer.draw(false);
   assert.equal(errors, 1); assert.equal(reads, 2); assert.equal(uploads, 2);
   // Grace passée, l'import vérifié dispense aussi le polling getError des 2 s.
-  now = 5000; renderer.draw(false, 3);
+  now = 5000; totalVideoFrames = 3; renderer.draw(false);
   assert.equal(errors, 1); assert.equal(reads, 2);
   // La pause conserve sa sonde, inoffensive sur une image figée.
   renderer.video.paused = true; renderer.draw();
@@ -198,118 +209,103 @@ test('a long cue lifted over the controls stops at the top of the picture', () =
   } finally { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; }
 });
 
-test('a 50 or 60 fps film moves from video-frame callbacks to a vsync-sampled draw', t => {
-  const votes = fps => {
-    const renderer = Object.assign(Object.create(ColorRenderer.prototype), { sampleVotes: 0 });
-    for (let i = 0, time = 0; i < 40; i++, time += (1 + i % 2) / fps) if (renderer.fastFilm(time)) return i;
-    return null;
-  };
-  assert.equal(votes(24), null);
-  assert.equal(votes(30), null);
-  assert.ok(votes(50) > 20);
-  assert.ok(votes(60) > 20);
+test('the render loop draws on every refresh, and on new frames while paused', t => {
   const frames = [], draws = [];
-  let timersCreated = 0;
-  const saved = {
-    requestAnimationFrame: globalThis.requestAnimationFrame,
-    cancelAnimationFrame: globalThis.cancelAnimationFrame,
-    setTimeout: globalThis.setTimeout,
-  };
+  const saved = { requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame };
   globalThis.requestAnimationFrame = callback => frames.push(callback);
   globalThis.cancelAnimationFrame = () => {};
-  globalThis.setTimeout = (...args) => { timersCreated++; return saved.setTimeout(...args); };
   t.after(() => Object.assign(globalThis, saved));
+  let callback;
   const renderer = Object.assign(Object.create(ColorRenderer.prototype), {
-    video: { paused: true }, draw: force => draws.push(force),
+    video: { paused: true, requestVideoFrameCallback: fn => { callback = fn; return 1; }, cancelVideoFrameCallback() {} },
+    draw(force) { draws.push(force); this.presented = false; },
   });
-  renderer.sampled();
-  assert.equal(frames.length, 1);
-  assert.deepEqual(draws, []);
+  renderer.watchFrames();
+  renderer.startLoop();
   frames.at(-1)();
   assert.deepEqual(draws, []);
-  renderer.video.paused = false;
-  frames.at(-1)();
-  // Draws directly inside requestAnimationFrame without setTimeout deferral.
+  // A seek made while paused shows its picture a moment after 'seeked'.
+  callback();
+  frames.at(-1)(); frames.at(-1)();
   assert.deepEqual(draws, [false]);
-  assert.equal(timersCreated, 0);
+  renderer.video.paused = false;
+  frames.at(-1)(); frames.at(-1)();
+  assert.equal(draws.length, 3);
   renderer.disposed = true;
   frames.at(-1)();
-  assert.equal(draws.length, 1);
+  assert.equal(draws.length, 3);
 });
 
-test('fastFilm ignores isolated or burst jitter on 24p and 30p films', () => {
-  const run = steps => {
-    const renderer = Object.assign(Object.create(ColorRenderer.prototype), { sampleVotes: 0 });
-    let time = 1;
-    renderer.fastFilm(time);
-    for (let i = 0; i < steps.length; i++) {
-      time += steps[i];
-      if (renderer.fastFilm(time)) return i;
-    }
-    return null;
-  };
-  // Single tiny jittery interval in a 24p movie must never latch sampled mode.
-  const singleJitter24p = Array.from({ length: 120 }, (_, i) => i === 5 ? 0.008 : 1 / 24);
-  assert.equal(run(singleJitter24p), null);
-  // Periodic jitter every 6th frame on 24p stays well below median threshold.
-  const periodicJitter24p = Array.from({ length: 120 }, (_, i) => i % 6 === 0 ? 0.012 : 1 / 24);
-  assert.equal(run(periodicJitter24p), null);
-  // Short burst of fast frames after resume followed by steady 24p resets votes.
-  const burst24p = [...Array(8).fill(0.015), ...Array(80).fill(1 / 24)];
-  assert.equal(run(burst24p), null);
-  // 24p and 30p during 1.04x drift catch-up remain on rVFC.
-  assert.equal(run(Array(80).fill(1 / (24 * 1.04))), null);
-  assert.equal(run(Array(80).fill(1 / (30 * 1.04))), null);
-  // Sustained steady 50p and 60p switch to sampled mode cleanly.
-  assert.ok(run(Array(50).fill(1 / 50)) >= 20);
-  assert.ok(run(Array(50).fill(1 / 60)) >= 20);
-});
-
-test('sampled draw deduplicates unchanged frames on 120-240 Hz displays', t => {
-  t.mock.method(performance, 'now', () => now);
-  const previous = { document: globalThis.document, window: globalThis.window };
+// Replays what a browser exposes at each screen refresh and reports what reached the
+// canvas: pictures never drawn, pictures drawn late, uploads per picture.
+function playback(t, { fps, hz, counter, stamp, callback = () => false, seconds = 20 }) {
+  let time = 0, uploads = 0, open = 0;
+  const saved = { document: globalThis.document, window: globalThis.window, VideoFrame: globalThis.VideoFrame };
+  t.mock.method(performance, 'now', () => 5000 + time * 1000);
   globalThis.document = { hidden: false }; globalThis.window = { devicePixelRatio: 1 };
-  let now = 0, uploads = 0, draws = 0;
-  t.after(() => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
-    }
-  });
-  const gl = new Proxy({ NO_ERROR: 0, getParameter: () => 8192,
-    texImage2D() { uploads++; }, drawArrays() { draws++; },
-    getError() { return 0; },
-    readPixels(x, y, w, h, f, ty, pixel) { pixel[0] = x & 255; } },
-    { get: (target, prop) => (prop in target ? target[prop] : /^[A-Z_0-9]+$/.test(String(prop)) ? 0 : () => {}) });
-  let totalVideoFrames = 1;
+  if (stamp) globalThis.VideoFrame = class {
+    constructor() { open++; this.timestamp = stamp(Math.floor(time * fps + 1e-6), time); }
+    close() { open--; }
+  };
+  const picture = () => Math.floor(time * fps + 1e-6), drawn = new Set();
+  const gl = new Proxy({ NO_ERROR: 0, getParameter: () => 8192, getError: () => 0,
+    texImage2D() { uploads++; drawn.add(picture()); }, readPixels(x, y, w, h, f, ty, pixel) { pixel[0] = x & 255; } },
+  { get: (target, prop) => (prop in target ? target[prop] : /^[A-Z_0-9]+$/.test(String(prop)) ? 0 : () => {}) });
   const renderer = Object.assign(Object.create(ColorRenderer.prototype), {
-    canvas: { width: 1920, height: 1080, dataset: {}, style: {} }, captions: { style: {} },
-    displayWidth: 1920, displayHeight: 1080,
-    video: {
-      readyState: 4, videoWidth: 1920, videoHeight: 1080, currentTime: 1, paused: false,
-      requestVideoFrameCallback: () => 1,
-      getVideoPlaybackQuality: () => ({ totalVideoFrames }),
-    },
-    gl,
+    canvas: { width: 1920, height: 1080, dataset: {}, style: {} }, captions: { style: {} }, displayWidth: 1920, displayHeight: 1080, gl,
+    video: { readyState: 4, videoWidth: 1920, videoHeight: 1080, paused: false, style: {}, get currentTime() { return time; },
+      ...(counter && { getVideoPlaybackQuality: () => ({ totalVideoFrames: counter(time) }) }) },
   });
-  // Simulate 240 Hz vsync ticks on a 60 fps film: currentTime advances every
-  // 4.16 ms on the audio clock, while totalVideoFrames advances every 4 ticks.
-  for (let tick = 0; tick < 16; tick++) {
-    now += 4.16;
-    renderer.video.currentTime += 1 / 240;
-    totalVideoFrames = 1 + Math.floor(tick / 4);
+  let late = 0;
+  for (let tick = 1; tick <= seconds * hz; tick++) {
+    time = tick / hz;
+    if (callback(tick)) renderer.presented = true;
     renderer.draw(false);
+    if (time > 1 && !drawn.has(picture())) late++;
   }
-  assert.equal(uploads, 4);
-  assert.equal(draws, 4);
-  // Without getVideoPlaybackQuality, unchanged currentTime still deduplicates.
-  delete renderer.video.getVideoPlaybackQuality;
-  renderer.lastTotalFrames = undefined;
-  renderer.lastTime = renderer.video.currentTime;
-  renderer.draw(false);
-  assert.equal(uploads, 4);
-  renderer.video.currentTime += 1 / 60;
-  renderer.draw(false);
-  assert.equal(uploads, 5);
+  t.mock.restoreAll();
+  for (const [key, value] of Object.entries(saved)) if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+  let missed = 0;
+  for (let i = Math.ceil(fps); i < picture(); i++) if (!drawn.has(i)) missed++;
+  return { missed, late, open, uploads: uploads / (picture() + 1) };
+}
+
+test('exact frame stamps draw every picture once even when the counter lumps two together', t => {
+  runAs(t, 'Google Inc.');
+  for (const [fps, hz] of [[24, 60], [24, 180], [60, 60], [60, 144]]) {
+    const run = playback(t, { fps, hz, stamp: id => Math.round((id + 2) * 1e6 / fps),
+      counter: time => 1 + 2 * Math.floor(time * fps / 2) });
+    assert.deepEqual([run.missed, run.late, run.open], [0, 0, 0], `${fps} fps at ${hz} Hz`);
+    assert.ok(run.uploads < 1.05, `${run.uploads} uploads per picture`);
+  }
+});
+
+test('without exact stamps a late counter and missing callbacks still lose no picture', t => {
+  runAs(t, '');
+  // Firefox as measured: one count in ten comes up to 11 ms late, callbacks are left out.
+  for (const [fps, hz] of [[24, 60], [24, 120], [24, 180], [25, 60], [30, 60], [60, 60], [60, 120]]) {
+    const run = playback(t, { fps, hz, stamp: (id, time) => Math.floor(time), callback: tick => tick % 7 === 0,
+      counter: time => 1 + Math.floor((time - (Math.floor(time * fps) % 10 === 3 ? .011 : 0)) * fps) });
+    assert.deepEqual([run.missed, run.open], [0, 0], `${fps} fps at ${hz} Hz`);
+    assert.ok(run.late < .01 * 20 * fps, `${run.late} late pictures, ${fps} fps at ${hz} Hz`);
+    assert.ok(run.uploads < 3.5, `${run.uploads} uploads per picture`);
+  }
+  // No counter at all: the media clock decides, one upload per refresh at most.
+  assert.equal(playback(t, { fps: 24, hz: 60 }).missed, 0);
+});
+
+test('a stamp that stops moving never freezes the picture outside Chromium', t => {
+  runAs(t, 'Apple Computer, Inc.');
+  let shown = -1;
+  const run = playback(t, { fps: 24, hz: 60, stamp: () => 5_000_000, counter: time => 1 + Math.floor(time * 24),
+    callback: tick => { const id = Math.floor(tick / 60 * 24 + 1e-6), fresh = id !== shown; shown = id; return fresh; } });
+  assert.deepEqual([run.missed, run.late], [0, 0]);
+  assert.ok(run.uploads < 1.05, `${run.uploads} uploads per picture`);
+});
+
+test('a stalled video stops uploading the same picture', t => {
+  const run = playback(t, { fps: 24, hz: 120, counter: time => 1 + Math.floor(Math.min(time, 2) * 24) });
+  assert.ok(run.uploads * 24 * 20 < 140, `${run.uploads * 24 * 20} uploads`);
 });
 
 test('gamutLut matches reference math accurately, runs fast and caches by primaries', t => {
@@ -365,7 +361,7 @@ test('gamutLut matches reference math accurately, runs fast and caches by primar
   };
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
   const makeVideo = () => ({
-    readyState: 0, paused: true, addEventListener() {}, removeEventListener() {},
+    readyState: 0, paused: true, style: {}, addEventListener() {}, removeEventListener() {},
     parentElement: { append() {} },
     textTracks: { addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {} },
     requestVideoFrameCallback: () => 1, cancelVideoFrameCallback() {},
@@ -523,7 +519,7 @@ test('hardware linear LUT filtering matches manual trilinear interpolation withi
     };
     globalThis.ResizeObserver = class { observe() {} disconnect() {} };
     const video = {
-      readyState: 0, paused: true, addEventListener() {}, removeEventListener() {},
+      readyState: 0, paused: true, style: {}, addEventListener() {}, removeEventListener() {},
       parentElement: { append() {} },
       textTracks: { addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {} },
       requestVideoFrameCallback: () => 1, cancelVideoFrameCallback() {},
@@ -555,6 +551,7 @@ test('hardware linear LUT filtering matches manual trilinear interpolation withi
 });
 
 test('webglcontextlost pauses rendering, restores cleanly, and fails on permanent loss timeout', t => {
+  runAs(t, 'Google Inc.');
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const previous = { document: globalThis.document, window: globalThis.window, ResizeObserver: globalThis.ResizeObserver };
   t.after(() => {
@@ -592,7 +589,7 @@ test('webglcontextlost pauses rendering, restores cleanly, and fails on permanen
   };
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
   const makeVideo = () => ({
-    readyState: 4, videoWidth: 1920, videoHeight: 1080, currentTime: 1, paused: false,
+    readyState: 4, videoWidth: 1920, videoHeight: 1080, currentTime: 1, paused: false, style: {},
     addEventListener() {}, removeEventListener() {},
     parentElement: { append() {} },
     textTracks: { addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {} },
@@ -609,12 +606,15 @@ test('webglcontextlost pauses rendering, restores cleanly, and fails on permanen
   const initialDraws = draws;
   assert.ok(initialDraws >= 1);
   assert.equal(renderer.ready, true);
+  // The native video leaves Chrome's compositor while the canvas covers it, and only then.
+  assert.equal(renderer.video.style.opacity, '0');
 
   // Context lost pauses rendering and marks renderer not ready without failing immediately.
   let prevented = false;
   canvasListeners.get('webglcontextlost')({ preventDefault() { prevented = true; } });
   assert.equal(prevented, true);
   assert.equal(renderer.contextLost, true);
+  assert.equal(renderer.video.style.opacity, '');
   assert.equal(renderer.ready, false);
   assert.equal(renderer.failed, false);
   assert.deepEqual(failures, []);
@@ -626,6 +626,7 @@ test('webglcontextlost pauses rendering, restores cleanly, and fails on permanen
   canvasListeners.get('webglcontextrestored')();
   t.mock.timers.tick(3000);
   assert.equal(renderer.contextLost, false);
+  assert.equal(renderer.video.style.opacity, '0');
   assert.equal(renderer.ready, true);
   assert.equal(renderer.failed, false);
   assert.deepEqual(failures, []);
@@ -650,6 +651,7 @@ test('webglcontextlost pauses rendering, restores cleanly, and fails on permanen
   assert.equal(programsBuilt, programsAfterTimeout);
   assert.equal(renderer.failed, true);
   renderer.dispose();
+  assert.equal(renderer.video.style.opacity, '');
 
   // Failure during restoration itself invokes onFailure immediately.
   const failures2 = [], events2 = [];
@@ -750,7 +752,7 @@ test('the WebGL context is requested on the high-performance GPU', t => {
   };
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
   const video = {
-    readyState: 0, paused: true, addEventListener() {}, removeEventListener() {},
+    readyState: 0, paused: true, style: {}, addEventListener() {}, removeEventListener() {},
     parentElement: { append() {} },
     textTracks: { addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {} },
     requestVideoFrameCallback: () => 1, cancelVideoFrameCallback() {},

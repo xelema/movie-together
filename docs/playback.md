@@ -46,7 +46,8 @@ conversion supplémentaire vers l'espace de travail.
    au-dessus du canvas à partir des cues du lecteur.
 
 Il n'y a aucun réglage par nom de navigateur, filtre CSS de luminosité, encodeur
-WebCodecs ni nouvelle dépendance. `requestVideoFrameCallback` cadence le rendu.
+WebCodecs ni nouvelle dépendance. Le rendu suit le rafraîchissement de l'écran, voir
+« Cadence du rendu HDR » plus bas.
 Le choix natif/shader se rejoue quand la fenêtre change d'écran, et le paramètre
 d'URL `#hdr=shader` force le shader si une présentation HDR native décevait.
 Une défaillance WebGL interrompt la lecture et affiche une erreur au lieu de
@@ -260,7 +261,7 @@ Optimisations du 12 septembre 2026, applicables aussi aux ordinateurs :
 | GPU | Vérification synchrone des erreurs au démarrage, au redimensionnement, après erreur et toutes les deux secondes | Évite un aller-retour bloquant à chaque image, conserve la détection des erreurs |
 | Shader HDR | Constantes PQ de la source et de l'écran calculées une fois au chargement | Retire quatre puissances du calcul par pixel, sous réserve des optimisations propres au pilote |
 | Présentation | Soumission GPU explicite avec `flush()` | Envoie le travail sans attendre son achèvement |
-| Images inutiles | Pas de dessin dans un onglet masqué ni de nouvelle copie à horodatage inchangé dans la boucle de secours | Moins de travail et de consommation au repos |
+| Images inutiles | Pas de dessin dans un onglet masqué ni de nouvelle copie d'une image déjà dessinée | Moins de travail et de consommation au repos |
 | Interface | Les textes, attributs et participants sont reconstruits seulement quand les valeurs affichées changent | Moins de mutations DOM pendant le film |
 | WebSocket | Les rapports ordinaires utilisent la diffusion de 200 ms déjà existante | En régime stable, environ 5 états par seconde reçus au lieu de 15 à deux participants ou 45 à huit |
 | HLS | Cible minimale de 30 s, plafond cible de 60 s, budget de 60 Mio, historique de 10 s | Réduit la pression mémoire par rapport aux anciennes cibles 120 à 180 s et 120 Mio |
@@ -281,9 +282,46 @@ réduit. Les formules de conversion restent les mêmes, mais les pixels aux
 contours ne sont donc pas nécessairement identiques à une réduction après rendu.
 
 Ces choix suivent les [recommandations WebGL de MDN](https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/WebGL_best_practices).
-`requestVideoFrameCallback` reste utilisé pour suivre les images présentées.
-Cette API fonctionne sur le thread principal et ne garantit pas une livraison
-à chaque image : voir [son contrat](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback).
+
+### Cadence du rendu HDR
+
+Le shader dessine au plus une fois par rafraîchissement d'écran, et seulement quand
+la vidéo montre une nouvelle image. Il ne se cale plus sur
+`requestVideoFrameCallback`, qui
+[ne garantit pas un rappel par image](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback) :
+une image sans rappel n'était jamais dessinée. Mesures de décembre 2026 sur un film
+3840 × 1608 dont chaque image porte son numéro, relu dans le canvas, en régime
+établi sur un Radeon 860M :
+
+| Navigateur | Film et écran | Images sautées avant | Après |
+| --- | --- | --- | --- |
+| Firefox 162 | 24p, 60 Hz | 22 % | 0 |
+| Firefox 162 | 24p, 180 Hz | 5 % | 0 |
+| Firefox 162 | 60p | 59 % | 0 |
+| Chrome 159 | passage en plein écran | gel de 2 s | 0 à 2 images |
+
+Pour reconnaître une nouvelle image, `VideoFrame.timestamp` donne son instant exact
+sous Chromium et WebKit. Firefox 162 le rend en secondes entières, inutilisables :
+trois signaux imparfaits y sont réunis, le compteur `totalVideoFrames`, les rappels
+vidéo, et la cadence mesurée, qui dit quand l'image suivante est due. Un dessin en
+trop est invisible, une image manquée se voit.
+
+Sous Chromium, la vidéo native passe à une opacité nulle tant que le canvas la
+couvre. Sans cela, le navigateur la recomposait à l'entrée du plein écran et figeait
+l'image le temps de compiler sa propre conversion HDR.
+
+Limites connues :
+
+- Un processeur saturé ne fait rien perdre. Une carte graphique saturée par un autre
+  programme fait encore sauter des images à un film HDR 60p sous Firefox. Le 24p et
+  Chrome tiennent.
+- Sur un écran HDR, Chrome affiche la vidéo lui-même, sans le canvas. Avec un écran
+  HDR simulé, le passage en plein écran l'a figé une à trois secondes aux deux
+  premières lectures, puis plus du tout une fois ses programmes en cache. Une page nue
+  avec une seule balise vidéo HDR gèle aussi : le défaut est dans Chrome, et aucune
+  parade essayée côté page ne l'a évité.
+- WebKit a été mesuré sous Linux, sans accélération graphique : aucune image perdue
+  en 24p. Un vrai Safari, un téléphone et une TV restent à vérifier.
 
 ### Autres leviers examinés
 
