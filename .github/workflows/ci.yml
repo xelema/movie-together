@@ -21,10 +21,10 @@ permissions:
 # Runners heberges par GitHub : gratuits et illimites sur un depot public. Sur le
 # runner self-hosted, le code d'un fork tournerait sur la VM de prod.
 jobs:
-  # Un merge dont l'arbre est deja celui que la CI de PR a verifie peut sauter la
-  # suite e2e : ce garde-fou refuse le raccourci si main a derive.
+  # Un merge dont l'arbre est deja celui que la CI de PR a verifie saute la suite
+  # e2e. Si main a derive entre les deux, ce garde-fou la laisse tourner.
   guard:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[skip-e2e]')
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -43,12 +43,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Le marqueur n'autorise a sauter la suite que si l'arbre du commit de
-          # merge est exactement celui que la PR a fait verifier. Sinon le
-          # raccourci est simplement abandonne et la suite tourne : refuser en
-          # echouant bloquait le deploiement pour une combinaison que la suite
-          # aurait justement pu valider (constate : un merge sur une main qui a
-          # bouge entre le run de PR et le merge).
+          # La suite n'est sautee que si l'arbre du commit de merge est exactement
+          # celui que la PR a fait verifier. Sinon elle tourne : refuser en echouant
+          # bloquait le deploiement pour une combinaison que la suite aurait
+          # justement pu valider (constate : un merge sur une main qui a bouge
+          # entre le run de PR et le merge).
           echo "skip=false" >> "$GITHUB_OUTPUT"
           pr=$(python3 - "$GITHUB_SHA" <<'PY'
           import json, os, sys, urllib.request
@@ -67,10 +66,11 @@ jobs:
           PY
           )
           if [ -z "$pr" ]; then
-            echo "marqueur [skip-e2e] sans PR associee : la suite tourne"
+            echo "commit sans PR associee : la suite tourne"
             exit 0
           fi
-          if ! git fetch -q origin "pull/$pr/head:refs/remotes/origin/pr-head" 2>/dev/null; then
+          # Le + accepte une tete de PR reecrite depuis le dernier fetch.
+          if ! git fetch -q origin "+pull/$pr/head:refs/remotes/origin/pr-head" 2>/dev/null; then
             echo "tete de la PR #$pr introuvable : la suite tourne"
             exit 0
           fi
@@ -79,11 +79,11 @@ jobs:
             exit 0
           fi
           # Un arbre identique ne suffit pas : encore faut-il que ce soit un arbre
-          # que la PR a reellement fait passer. Un run rouge ne peut pas servir
-          # de reference, sinon le marqueur sauterait la suite d'une PR rouge.
+          # que la PR a reellement fait passer. Seul son propre run compte : un run
+          # rouge, ou celui d'un autre evenement sur le meme commit, ne prouve rien.
           head_sha=$(git rev-parse origin/pr-head)
           conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$head_sha" \
-            --jq '[.workflow_runs[] | select(.name == "Checks")][0].conclusion' 2>/dev/null || echo "")
+            --jq '[.workflow_runs[] | select(.name == "Checks" and .event == "pull_request")][0].conclusion' 2>/dev/null || echo "")
           if [ "$conclusion" != "success" ]; then
             echo "le Checks de la PR #$pr n'est pas vert (${conclusion:-introuvable}) : la suite tourne"
             exit 0
@@ -106,8 +106,8 @@ jobs:
       - run: docker build -t movie-night:test .
   e2e:
     needs: guard
-    # Le garde-fou est lui-meme saute hors d'un merge marque, et peut tomber en
-    # panne. Dans les deux cas sa sortie est vide et la suite tourne.
+    # Le garde-fou est lui-meme saute sur une PR, et peut tomber en panne sur main.
+    # Dans les deux cas sa sortie est vide et la suite tourne.
     if: ${{ !cancelled() && needs.guard.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20

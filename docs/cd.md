@@ -10,6 +10,9 @@ Docker, les ports et Caddy en `sudo`.
   Ces jobs tournent en parallèle, et l'e2e compte six jobs, soit deux par
   navigateur : `watch.spec.js` d'un côté, tous les autres fichiers de l'autre. Le
   job final `checks` échoue si l'un d'eux a échoué ou a été sauté sans raison.
+  Sur `main`, l'e2e est sauté quand l'arbre du commit est exactement celui que le
+  **Checks** de sa pull request a déjà validé. Si `main` a bougé entre les deux, si
+  la pull request est introuvable ou si son **Checks** n'est pas vert, il tourne.
   Un fork y fait tourner son code sur un runner jetable, jamais sur la VM.
 - `.github/workflows/deploy.yml` (**Deploy**) : déploiement en production dès que
   **Checks** passe sur `main`.
