@@ -235,13 +235,7 @@ test('webcam module manages camera activation, WebRTC signaling, status events a
   assert.equal(tracks[0].stopped, true);
   assert.ok(sent.some(msg => msg.type === 'webcam' && msg.action === 'status' && msg.active === false));
 
-  // 7. Drag and resize interactions
-  overlay.style.left = '100px';
-  overlay.style.top = '100px';
-  assert.equal(overlay.style.left, '100px');
-  assert.equal(overlay.style.top, '100px');
-
-  // 8. Disposal cleans up
+  // 7. Disposal cleans up
   controller.dispose();
   assert.equal(toggle.dataset.state, 'idle');
   assert.equal(overlay.hidden, true);
@@ -353,6 +347,11 @@ test('a late-joining peer triggers a fresh offer and a status re-announce', asyn
 });
 
 test('a peer announced in camera but never visible asks for a bounded renegotiation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // Chaque relance arme la suivante : l'horloge avance d'un délai à la fois.
+  const elapse = async ms => {
+    for (let spent = 0; spent < ms; spent += 20) { t.mock.timers.tick(20); await new Promise(setImmediate); }
+  };
   const savedNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const savedRTC = Object.getOwnPropertyDescriptor(globalThis, 'RTCPeerConnection');
   FakeRTCPeerConnection.instances = [];
@@ -374,7 +373,7 @@ test('a peer announced in camera but never visible asks for a bounded renegotiat
   const { overlay, placeholder } = createMockOverlay();
   const sent = [];
   const player = { memberId: 'mem-1234', send: msg => sent.push(msg) };
-  // Bornes injectées : la garde se vérifie en quelques dizaines de ms.
+  // Bornes injectées : la garde se vérifie en quelques pas d'horloge.
   const controller = attachWebcam({ toggle, overlay, player, t: fr => fr, label: l => l,
     timing: { retryMs: 20, retries: 2 } });
 
@@ -385,9 +384,9 @@ test('a peer announced in camera but never visible asks for a bounded renegotiat
 
   // Sans caméra locale, la garde redemande une négociation au pair, deux fois
   // puis s'arrête : jamais de boucle, même si le pair reste muet.
-  await new Promise(resolve => setTimeout(resolve, 120));
+  await elapse(120);
   assert.equal(sent.filter(m => m.action === 'renegotiate').length, 2);
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await elapse(100);
   assert.equal(sent.filter(m => m.action === 'renegotiate').length, 2);
 
   // L'image finit par arriver : la garde se tait définitivement.
@@ -396,7 +395,7 @@ test('a peer announced in camera but never visible asks for a bounded renegotiat
   assert.ok(pc, 'la signalisation du pair ouvre une connexion');
   pc.ontrack({ streams: [{ getTracks: () => [{ kind: 'video' }] }] });
   assert.notEqual(placeholder.textContent, 'En attente de la caméra…');
-  await new Promise(resolve => setTimeout(resolve, 120));
+  await elapse(120);
   assert.equal(sent.filter(m => m.action === 'renegotiate').length, 2);
 
   controller.dispose();
@@ -498,6 +497,8 @@ test('webcam uses welcome iceServers, falls back to MediaStream on empty streams
   assert.equal(stageRectReads, 1);
   for (let i = 1; i <= 5; i++) overlay.dispatch('pointermove', { clientX: 20 + i * 10, clientY: 20 + i * 5 });
   assert.equal(stageRectReads, 1);
+  // The overlay follows the pointer by the offset it was grabbed at.
+  assert.deepEqual([overlay.style.left, overlay.style.top], ['50px', '25px']);
   overlay.dispatch('pointerup', {});
 
   // Configured ICE servers are passed to RTCPeerConnection, and ontrack falls back to new MediaStream([track]).

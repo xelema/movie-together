@@ -145,12 +145,16 @@ test('une fenêtre figée plus petite que l\'écran ne vaut pas sortie (environn
 });
 
 test('une demande qui ne se résout jamais ne retient pas le bouton', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { fullscreen, calls, events } = rig(t, { requestFullscreen: () => { calls.push('request'); return new Promise(() => {}); } });
-  await fullscreen.toggle();
+  // Le délai d'attente s'écoule sur une horloge simulée : settle.test.js garde
+  // le vrai minuteur.
+  const press = async () => { const pressed = fullscreen.toggle(); t.mock.timers.tick(1500); await pressed; };
+  await press();
   assert.deepEqual(calls, ['request']);
   // L'appui a rendu la main : le journal dit pourquoi, et l'appui suivant retente.
   assert.deepEqual(events, [['enter-pending', '1500']]);
-  await fullscreen.toggle();
+  await press();
   assert.deepEqual(calls, ['request', 'request']);
 });
 
