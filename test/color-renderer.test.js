@@ -794,12 +794,19 @@ async function tableBench(t, makeWorker) {
     postMessage(message) { this.message = message; }
     terminate() { this.terminated = true; }
   } : makeWorker;
-  bench.create = () => new Renderer({
-    readyState: 4, videoWidth: 1920, videoHeight: 1080, currentTime: 1, paused: false, style: {},
-    addEventListener() {}, removeEventListener() {}, parentElement: { append() {} },
-    textTracks: { addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {} },
-    requestVideoFrameCallback: () => 1, cancelVideoFrameCallback() {},
-  }, { version: 1, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'smpte2084', peakNits: 1000 }, message => bench.failures.push(message));
+  // Like in load(), the renderer comes before the first picture unless told otherwise.
+  bench.create = (readyState = 0) => {
+    const video = {
+      readyState, videoWidth: 1920, videoHeight: 1080, currentTime: 1, paused: false, style: {},
+      addEventListener() {}, removeEventListener() {}, parentElement: { append() {} },
+      textTracks: { addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {} },
+      requestVideoFrameCallback: () => 1, cancelVideoFrameCallback() {},
+    };
+    const renderer = new Renderer(video, { version: 1, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'smpte2084', peakNits: 1000 },
+      message => bench.failures.push(message));
+    video.readyState = 4;
+    return renderer;
+  };
   return bench;
 }
 const reply = () => ({ data: { gamut: new Float32Array(48 * 32 * 256 * 4), noise: new Uint8Array(64 * 64) } });
@@ -834,8 +841,8 @@ test('the gamut table comes from a worker, and nothing is drawn before it arrive
   assert.equal(renderer.ready, true);
   assert.ok(bench.draws > 0);
 
-  // Once cached, the next renderer is ready at once and starts no worker.
-  const next = bench.create();
+  // Once cached, the next renderer starts no worker and draws the first picture.
+  const next = bench.create(); next.draw();
   assert.deepEqual([bench.workers.length, bench.tables.length, next.ready], [1, 2, true]);
   assert.equal(bench.tables[1], answer.data.gamut);
   renderer.dispose(); next.dispose();
@@ -870,11 +877,18 @@ test('a context lost while the table is computed is rebuilt once, whichever come
   renderer.dispose();
 });
 
+test('a renderer built over a playing film draws at once, a wait would freeze the room', async t => {
+  const bench = await tableBench(t), renderer = bench.create(4);
+  assert.deepEqual([bench.workers.length, bench.tables.length, renderer.ready], [0, 1, true]);
+  renderer.dispose();
+});
+
 test('without a usable worker the main thread computes the table as before', async t => {
   for (const refused of [null, class { constructor() { throw new Error('SecurityError'); } }]) {
     const bench = await tableBench(t, refused), renderer = bench.create();
-    assert.equal(renderer.prepared, undefined);
-    assert.deepEqual([bench.tables.length, renderer.ready], [1, true], 'ready as soon as it is built');
+    assert.deepEqual([renderer.prepared, bench.tables.length], [undefined, 1], 'computed as soon as it is built');
+    renderer.draw();
+    assert.equal(renderer.ready, true);
     renderer.dispose();
   }
   t.mock.timers.enable({ apis: ['setTimeout'] });

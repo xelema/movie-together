@@ -637,7 +637,9 @@ export class ColorRenderer {
     this.gl = gl;
     try {
       const { transfer } = this.parameters;
-      const tables = transfer === 1 || transfer === 2 ? prepareTables(this.parameters) : null;
+      // Une image est déjà là quand la fenêtre passe d'un écran HDR à un écran SDR en plein film :
+      // les tables se calculent sur place, car attendre le worker figerait toute la séance.
+      const tables = (transfer === 1 || transfer === 2) && video.readyState < 2 ? prepareTables(this.parameters) : null;
       this.pending = Boolean(tables);
       this.initGL();
       // Les scripts de mesure attendent cette promesse avant de lire une image.

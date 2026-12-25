@@ -42,9 +42,10 @@ conversion supplémentaire vers l'espace de travail.
    luminance de mastering, MaxCLL à défaut, sinon le maximum du transfert
    (10 000 nits en PQ, 1 000 en HLG). La table de gamut et le bruit du dither
    sont calculés dans un worker (`color-lut-worker.js`) pendant que le film
-   commence à se charger, et rien n'est dessiné avant leur arrivée. Si le
-   navigateur refuse le worker, s'il échoue ou s'il se tait 10 s, le fil
-   principal les calcule comme avant.
+   commence à se charger, et rien n'est dessiné avant leur arrivée. Le fil
+   principal les calcule lui-même si le navigateur refuse le worker, s'il échoue
+   ou s'il se tait 10 s. C'est aussi le cas quand la fenêtre passe d'un écran HDR
+   à un écran SDR en plein film, car un lecteur pas prêt arrêterait la séance.
 5. Le résultat sRGB est affiché dans un canvas. Les commandes Plyr, l'audio et
    l'horloge utilisent toujours la vidéo. Les sous-titres textuels sont placés
    au-dessus du canvas à partir des cues du lecteur.
