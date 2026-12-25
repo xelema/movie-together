@@ -317,8 +317,9 @@ Limites connues :
   Chrome tiennent.
 - Sur un écran HDR, Chrome affiche la vidéo lui-même, sans le canvas. Avec un écran
   HDR simulé, le passage en plein écran l'a figé une à trois secondes aux deux
-  premières lectures, puis plus du tout une fois ses programmes en cache. Aucune parade
-  essayée côté page ne l'a évité.
+  premières lectures, puis plus du tout une fois ses programmes en cache. Une page nue
+  avec une seule balise vidéo HDR gèle aussi : le défaut est dans Chrome, et aucune
+  parade essayée côté page ne l'a évité.
 - WebKit a été mesuré sous Linux, sans accélération graphique : aucune image perdue
   en 24p. Un vrai Safari, un téléphone et une TV restent à vérifier.
 
