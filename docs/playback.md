@@ -40,7 +40,11 @@ conversion supplémentaire vers l'espace de travail.
    la cible calibrée sur l'écran de référence (75 nits) avec dither. Le pic
    d'entrée est statique, pris sur la source comme mpv `--hdr-compute-peak=no` :
    luminance de mastering, MaxCLL à défaut, sinon le maximum du transfert
-   (10 000 nits en PQ, 1 000 en HLG).
+   (10 000 nits en PQ, 1 000 en HLG). La table de gamut et le bruit du dither
+   sont calculés dans un worker (`color-lut-worker.js`) pendant que le film
+   commence à se charger, et rien n'est dessiné avant leur arrivée. Si le
+   navigateur refuse le worker, s'il échoue ou s'il se tait 10 s, le fil
+   principal les calcule comme avant.
 5. Le résultat sRGB est affiché dans un canvas. Les commandes Plyr, l'audio et
    l'horloge utilisent toujours la vidéo. Les sous-titres textuels sont placés
    au-dessus du canvas à partir des cues du lecteur.

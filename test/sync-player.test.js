@@ -341,3 +341,21 @@ test('cuechange avoids layout reads, full cue scans and redundant caption update
   assert.ok(laterCue.line < 84);
   assert.equal(captionUpdates, 1);
 });
+
+test('the film starts loading before the colour renderer, and stops if the renderer cannot start', t => {
+  const { create, video } = fakeDom(t);
+  const { player } = create();
+  // Safari path: the engine is ready as soon as the element has its source.
+  Object.assign(video, { canPlayType: () => 'probably', removeAttribute(name) { delete this[name]; } });
+  globalThis.navigator.vendor = 'Apple Computer, Inc.';
+  let source;
+  globalThis.document.createElement = () => {
+    source ??= video.src;
+    return { style: {}, setAttribute() {}, getContext: () => null };
+  };
+  player.load({ id: 'film', renditions: [{ id: 'original', manifest: 'master.m3u8',
+    color: { version: 1, transfer: 'smpte2084', primaries: 'bt2020', matrix: 'bt2020nc', bitDepth: 10 } }] });
+  assert.equal(source, '/media/film/master.m3u8');
+  assert.match(player.failure, /accélération graphique/);
+  assert.deepEqual([player.colorRenderer, player.backend, video.src], [null, null, undefined]);
+});
