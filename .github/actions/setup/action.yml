@@ -11,12 +11,6 @@ runs:
       with:
         node-version: '22'
         cache: npm
-    - name: Install browser system packages
-      if: inputs.browser != ''
-      shell: bash
-      # The apt ffmpeg ships the codec libraries browsers dlopen for playback. The pinned
-      # static build below shadows it on PATH and is what the application and tests exercise.
-      run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb libgl1-mesa-dri libegl-mesa0 libglx-mesa0 pulseaudio
     - name: Install ffmpeg
       shell: bash
       run: |
@@ -42,4 +36,9 @@ runs:
       shell: bash
       env:
         BROWSER: ${{ inputs.browser }}
-      run: npx playwright install --with-deps "$BROWSER"
+      # --with-deps brings xvfb and the codec libraries Firefox and WebKit dlopen for playback,
+      # so the apt ffmpeg is not needed. Mesa gives them software WebGL and pulseaudio a sound
+      # sink. They come second to reuse its apt-get update.
+      run: |
+        npx playwright install --with-deps "$BROWSER"
+        sudo apt-get install -y libgl1-mesa-dri libegl-mesa0 libglx-mesa0 pulseaudio
