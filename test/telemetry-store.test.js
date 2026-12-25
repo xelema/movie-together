@@ -24,7 +24,7 @@ test('les écritures sont tamponnées puis vidées en NDJSON par fichier', async
   journal.write('seance-a', [{ type: 'tick', pos: 3 }]);
   await journal.flush();
   assert.equal((await lines(path.join(dir(root), 'seance-a.ndjson'))).at(-1).pos, 3);
-  assert.deepEqual(await journal.stats(), { files: 2, bytes: (await lines(path.join(dir(root), 'seance-a.ndjson'))).length * 0 + (await readFile(path.join(dir(root), 'seance-a.ndjson'))).length + (await readFile(path.join(dir(root), 'seance-b.ndjson'))).length });
+  assert.deepEqual(await journal.stats(), { files: 2, bytes: (await readFile(path.join(dir(root), 'seance-a.ndjson'))).length + (await readFile(path.join(dir(root), 'seance-b.ndjson'))).length });
 });
 
 test('un fichier qui atteint le plafond est renommé et repart à neuf', async t => {
