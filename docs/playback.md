@@ -459,7 +459,9 @@ Un glissé sur la barre Plyr émet un `input` par mouvement de pointeur (environ
 60 par seconde). Le lecteur n'envoie qu'un `seek` par geste : la commande part
 150 ms après le dernier `input` (`SEEK_SETTLE_MS`, `public/sync-core.js`), et un
 seul seek reste en vol par epoch ; la position où le geste s'est posé suit
-l'état qui répond au premier.
+l'état qui répond au premier. Le lecteur n'envoie aucun rapport pendant ces
+150 ms : l'élément est déjà en pause, la salle y lirait un décrochage, se
+figerait et refuserait le seek qui arrive juste après.
 
 Plyr met aussi l'élément en pause tant que la barre est tenue et le relance au
 relâchement (« pause while seeking »). Cette bascule appartient au geste, pas à

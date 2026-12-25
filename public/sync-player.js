@@ -579,6 +579,10 @@ export class SyncPlayer {
   }
   report(force) {
     if (!this.state) return;
+    // The film stands paused under a progress-bar gesture whose seek has not left
+    // yet. Reported as drift, that pause froze the room, and the seek then carried
+    // an epoch the room had just left: refused, the click was lost.
+    if (this.seekTimer) return;
     // A socket that is not draining (a network frozen for a few seconds) would
     // queue reports that are stale on arrival and land as one burst: skip until
     // it drains, the next tick reports the situation as it is then. A backlog
