@@ -17,8 +17,8 @@ test('the deploy comparison covers everything the Dockerfile copies', async () =
   for (const file of ['Dockerfile', '.dockerignore', 'compose.yaml']) assert.ok(compared.includes(file), file);
 });
 
-test('a manual run always deploys', () => {
-  assert.match(step, /^ +if: github\.event_name == 'workflow_run'$/m);
+test('a manual run or a manual re-run always deploys', () => {
+  assert.match(step, /^ +if: github\.event_name == 'workflow_run' && github\.run_attempt == '1'$/m);
 });
 
 // The step runs on the Linux VM, and `bash` on a Windows PATH can be the WSL launcher.

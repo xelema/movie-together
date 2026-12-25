@@ -37,9 +37,10 @@ conteneur reste en place, seul `/healthz` est vérifié et le résumé du job an
 
 Au moindre doute, le déploiement a lieu comme d'habitude : conteneur arrêté ou pas
 sain, image posée par `deploy/deploy.sh` ou par un retour en arrière, commit
-introuvable, comparaison en erreur. Un lancement manuel (`workflow_dispatch`) déploie
-toujours : c'est ce qu'il faut faire après une modification du `.env` de production, que
-cette comparaison ne voit pas.
+introuvable, comparaison en erreur. Un lancement manuel (`workflow_dispatch`) ou la
+relance du dernier run depuis GitHub déploie toujours : c'est ce qu'il faut faire après une
+modification du `.env` de production ou de l'override Compose écrit par `deploy.yml`,
+que cette comparaison ne voit pas.
 
 Un nouveau `COPY` dans le `Dockerfile` doit aussi être ajouté à cette liste de fichiers.
 `test/deploy-skip.test.js` échoue si on l'oublie.

@@ -63,10 +63,10 @@ jobs:
       # commit en service et pas avec le parent : Checks annule les runs depasses, donc
       # un deploiement peut couvrir plusieurs merges. L'identifiant de l'image ne peut
       # pas servir de repere, il change a chaque build.
-      # Au moindre doute on deploie, et un lancement manuel deploie toujours.
+      # Au moindre doute on deploie. Un lancement ou une relance a la main deploie toujours.
       - name: Ce commit change-t-il l'application en service ?
         id: relevance
-        if: github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run' && github.run_attempt == '1'
         run: |
           set -uo pipefail
           deploy() { echo "deploiement : $1"; exit 0; }
