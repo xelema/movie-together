@@ -27,6 +27,9 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # Il passe sur chaque push de main : sa propre panne ne doit pas rougir le run,
+    # donc bloquer le deploiement, quand la suite a tourne et qu'elle est verte.
+    continue-on-error: true
     permissions:
       contents: read
       # Resoudre la PR depuis le commit de merge et lire la conclusion de son Checks :
