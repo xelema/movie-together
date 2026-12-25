@@ -19,7 +19,12 @@ COPY --from=ffmpeg /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=ffmpeg /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# onnxruntime-node ships its native library for every platform, and its install script adds CUDA on x64.
+# The app only runs on the CPU of the image's own platform. The last line fails the build if that library is gone.
+RUN ONNXRUNTIME_NODE_INSTALL=skip npm ci --omit=dev && npm cache clean --force \
+    && (cd node_modules/onnxruntime-node/bin/napi-v6 \
+        && find . -mindepth 2 -maxdepth 2 ! -path "./linux/$(node -p process.arch)" -exec rm -rf {} +) \
+    && node -e "require('onnxruntime-node')"
 COPY src ./src
 COPY public ./public
 RUN mkdir /data && chown node:node /data
