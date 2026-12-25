@@ -15,6 +15,11 @@ export const cleanText = value => String(value).replace(/[\u0000-\u001f\u007f-\u
 const ALIGNMENT = 0.1;
 const HEAD_GAP = 0.25;
 
+// A common start is announced this long ahead at the very least, in milliseconds,
+// and this much later than the slowest round trip of the room.
+const MIN_LEAD = 250;
+const LEAD_MARGIN = 120;
+
 export class Room {
   constructor({ now = () => performance.now(), minBuffer = 8, lowBuffer = 3,
     reportTimeout = 3000, startDelay = 1000 } = {}) {
@@ -28,6 +33,7 @@ export class Room {
     this.position = 0;
     this.duration = null;
     this.startsAt = null;
+    this.ackBy = null;
     this.wantsPlay = false;
     // Why the last freeze happened — carried into snapshots and the journal.
     this.cause = 'unknown';
@@ -83,6 +89,14 @@ export class Room {
     return { waiting, reason, blockers: report?.blockers ?? [], failure: report?.failure ?? null,
       buffered: report ? report.bufferedUntil - position : 0,
       needed: Math.min(this.duration ?? Infinity, position + reserve) - position };
+  }
+
+  // How long before a common start it is announced: every member must have received
+  // it and armed its timer. `startDelay` is the ceiling, and all of it applies as
+  // long as one member reports no round trip, which is what an older client does.
+  lead() {
+    const slowest = Math.max(...[...this.members.values()].map(member => member.report?.rtt ?? Infinity));
+    return Math.min(this.startDelay, Math.max(MIN_LEAD, slowest + LEAD_MARGIN));
   }
 
   freeze(cause = 'unknown') {
@@ -147,6 +161,15 @@ export class Room {
     if (type === 'seek' && (!Number.isFinite(position) || position < 0 || position > this.duration)) {
       throw new RangeError('Invalid seek position');
     }
+    // Nothing has moved since the room paused, so what the members reported there
+    // still holds and asking again would only cost a round trip. The start gate
+    // judges those reports like any other: fresh, buffered and aligned.
+    if (type === 'play' && this.phase === 'paused') {
+      Object.assign(this, { wantsPlay: true, cause: type, phase: 'buffering' });
+      this.epoch++;
+      this.tick();
+      return { snapshot: this.snapshot(), changed: true };
+    }
     if (type === 'play') this.wantsPlay = true;
     if (type === 'pause') this.wantsPlay = false;
     this.freeze(type);
@@ -154,7 +177,7 @@ export class Room {
     return { snapshot: this.snapshot(), changed: true };
   }
 
-  report(id, { epoch, sequence, position, bufferedUntil, bufferedStart = null, ready, ackStartsAt = null, blockers = null, failure = null }) {
+  report(id, { epoch, sequence, position, bufferedUntil, bufferedStart = null, ready, ackStartsAt = null, blockers = null, failure = null, rtt = null }) {
     const member = this.requireMember(id);
     if (epoch !== this.epoch || !Number.isSafeInteger(sequence) || sequence <= member.sequence) {
       return { snapshot: this.snapshot(), changed: false,
@@ -176,6 +199,7 @@ export class Room {
     }
     member.sequence = sequence;
     member.report = { position, bufferedUntil, bufferedStart, ready, ackStartsAt, receivedAt: this.now(),
+      rtt: Number.isFinite(rtt) && rtt >= 0 ? rtt : null,
       blockers: blockers?.map(cleanText) ?? null, failure: failure === null ? null : cleanText(failure) };
     return this.tick();
   }
@@ -198,14 +222,16 @@ export class Room {
       if (stuck) this.freeze(cause ?? this.memberStatus(stuck).reason ?? 'unknown');
       // The ack only proves a member armed its start timer. A slow link (Seoul on 4G) can land it after the start
       // itself, which is harmless: the member still starts on time or catches up through drift correction. Waiting
-      // until after the start keeps one slow member from restarting the room in a loop.
-      else if (time >= this.startsAt + 500 && !reports.every(report => report.ackStartsAt === this.startsAt)) {
+      // until after the start keeps one slow member from restarting the room in a loop. The deadline counts from the
+      // announcement: a link that slowed down since it was measured gets the same time however short the lead was.
+      else if (time >= this.ackBy && !reports.every(report => report.ackStartsAt === this.startsAt)) {
         this.freeze('no-ack');
       }
     } else if (this.wantsPlay && this.duration !== null && reports.length &&
       reports.every(report => healthy(report, this.minBuffer) && this.aligned(report, position))) {
       this.phase = 'playing';
-      this.startsAt = time + this.startDelay;
+      this.startsAt = time + this.lead();
+      this.ackBy = time + this.startDelay + 500;
     }
     return this.outcome(mark);
   }

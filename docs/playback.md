@@ -453,6 +453,30 @@ pause se cale au début de cette plage, et il rapporte ce début comme
 `bufferedStart`, que la salle accepte déjà comme position alignée (même
 tolérance qu'en tête de film).
 
+## Départ commun
+
+Quand tous les membres sont prêts, la salle annonce une heure de départ
+(`startsAt`) et chaque lecteur arme son minuteur. L'avance laissée à cette annonce
+suit la connexion la plus lente. Chaque rapport porte la pire des trois dernières
+mesures d'aller-retour du membre (`rtt`), la salle prend la plus grande, ajoute
+120 ms et ne descend pas sous 250 ms. `startDelay` (1 s par défaut) n'est plus une
+attente fixe mais le plafond de cette avance. Il s'applique en entier dès qu'un
+membre n'envoie pas de mesure, comme une page restée ouverte pendant une mise à
+jour du serveur.
+
+Une lecture demandée depuis une pause part sur les rapports de cette pause, sans
+en attendre de nouveaux. La salle les juge comme les autres : récents, tampon
+suffisant, position alignée. Tant qu'elle attend un membre, le seek qui aboutit
+ou le segment qui complète sa réserve provoque un rapport immédiat, sans attendre
+le suivant. Les segments d'après n'en provoquent pas : le serveur ignore ce qui
+dépasse 40 messages par seconde.
+
+Si le réseau d'un membre ralentit juste au moment de l'annonce, celle-ci peut lui
+parvenir après l'heure de départ. Il démarre alors aussitôt, avec ce retard sur
+les autres, au lieu de rester en pause jusqu'à ce que la salle s'arrête pour lui.
+Le temps accordé pour acquitter le départ se compte depuis l'annonce
+(`startDelay` + 500 ms), il ne raccourcit donc pas avec l'avance.
+
 ## Gestes sur la barre de progression
 
 Un glissé sur la barre Plyr émet un `input` par mouvement de pointeur (environ
