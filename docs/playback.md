@@ -300,17 +300,27 @@ une image sans rappel n'était jamais dessinée. Mesures de décembre 2026 sur u
 | Firefox 162 | 60p | 59 % | 0 |
 | Chrome 159 | passage en plein écran | gel de 2 s | 0 à 2 images |
 
-Pour reconnaître une nouvelle image, Chromium donne son instant exact par
-`VideoFrame.timestamp`. Ailleurs, trois signaux imparfaits sont réunis : le compteur
-`totalVideoFrames`, les rappels vidéo, et la cadence mesurée, qui dit quand l'image
-suivante est due. Un dessin en trop est invisible, une image manquée se voit.
+Pour reconnaître une nouvelle image, `VideoFrame.timestamp` donne son instant exact
+sous Chromium et WebKit. Firefox 162 le rend en secondes entières, inutilisables :
+trois signaux imparfaits y sont réunis, le compteur `totalVideoFrames`, les rappels
+vidéo, et la cadence mesurée, qui dit quand l'image suivante est due. Un dessin en
+trop est invisible, une image manquée se voit.
 
 Sous Chromium, la vidéo native passe à une opacité nulle tant que le canvas la
 couvre. Sans cela, le navigateur la recomposait à l'entrée du plein écran et figeait
 l'image le temps de compiler sa propre conversion HDR.
 
-Une machine saturée par d'autres programmes peut toujours perdre des images : la page
-est alors réveillée trop tard, quel que soit le lecteur. Safari n'a pas été mesuré.
+Limites connues :
+
+- Un processeur saturé ne fait rien perdre. Une carte graphique saturée par un autre
+  programme fait encore sauter des images à un film HDR 60p sous Firefox. Le 24p et
+  Chrome tiennent.
+- Sur un écran HDR, Chrome affiche la vidéo lui-même, sans le canvas. Avec un écran
+  HDR simulé, le passage en plein écran l'a figé une à trois secondes aux deux
+  premières lectures, puis plus du tout une fois ses programmes en cache. Aucune parade
+  essayée côté page ne l'a évité.
+- WebKit a été mesuré sous Linux, sans accélération graphique : aucune image perdue
+  en 24p. Un vrai Safari, un téléphone et une TV restent à vérifier.
 
 ### Autres leviers examinés
 

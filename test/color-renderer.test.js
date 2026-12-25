@@ -284,7 +284,7 @@ test('without exact stamps a late counter and missing callbacks still lose no pi
   runAs(t, '');
   // Firefox as measured: one count in ten comes up to 11 ms late, callbacks are left out.
   for (const [fps, hz] of [[24, 60], [24, 120], [24, 180], [25, 60], [30, 60], [60, 60], [60, 120]]) {
-    const run = playback(t, { fps, hz, callback: tick => tick % 7 === 0,
+    const run = playback(t, { fps, hz, stamp: (id, time) => Math.floor(time), callback: tick => tick % 7 === 0,
       counter: time => 1 + Math.floor((time - (Math.floor(time * fps) % 10 === 3 ? .011 : 0)) * fps) });
     assert.deepEqual([run.missed, run.open], [0, 0], `${fps} fps at ${hz} Hz`);
     assert.ok(run.late < .01 * 20 * fps, `${run.late} late pictures, ${fps} fps at ${hz} Hz`);
@@ -292,6 +292,15 @@ test('without exact stamps a late counter and missing callbacks still lose no pi
   }
   // No counter at all: the media clock decides, one upload per refresh at most.
   assert.equal(playback(t, { fps: 24, hz: 60 }).missed, 0);
+});
+
+test('a stamp that stops moving never freezes the picture outside Chromium', t => {
+  runAs(t, 'Apple Computer, Inc.');
+  let shown = -1;
+  const run = playback(t, { fps: 24, hz: 60, stamp: () => 5_000_000, counter: time => 1 + Math.floor(time * 24),
+    callback: tick => { const id = Math.floor(tick / 60 * 24 + 1e-6), fresh = id !== shown; shown = id; return fresh; } });
+  assert.deepEqual([run.missed, run.late], [0, 0]);
+  assert.ok(run.uploads < 1.05, `${run.uploads} uploads per picture`);
 });
 
 test('a stalled video stops uploading the same picture', t => {

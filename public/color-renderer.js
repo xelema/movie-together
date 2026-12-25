@@ -784,7 +784,7 @@ export class ColorRenderer {
   // Chrome au passage en plein écran, et l'image gelait 2 s le temps qu'il compile
   // sa propre conversion. L'opacité nulle la sort de la composition et laisse
   // passer les clics, quand visibility: hidden faisait sauter des images. Réservé à
-  // Chromium : Firefox n'a pas ce gel, et y cacher la vidéo mêle des images du futur.
+  // Chromium, seul à figer.
   showNative(on) {
     if (chromium()) this.video.style.opacity = on ? '' : '0';
   }
@@ -793,25 +793,31 @@ export class ColorRenderer {
     video.cancelVideoFrameCallback?.(this.callback);
     this.callback = video.requestVideoFrameCallback?.(() => { this.presented = true; this.watchFrames(); });
   }
-  // Instant exact de l'image que texImage2D lirait maintenant. Firefox 162 le donne
-  // en secondes entières, qui ne distinguent rien : Chromium seulement.
+  // Instant exact, en microsecondes, de l'image que texImage2D lirait maintenant.
+  // Firefox 162 le donne en secondes entières, qui ne distinguent rien : écarté.
   frameStamp() {
-    if (!chromium() || typeof VideoFrame !== 'function') return undefined;
+    if (typeof VideoFrame !== 'function') return undefined;
     try {
       const frame = new VideoFrame(this.video), { timestamp } = frame;
       frame.close();
-      return timestamp;
+      if (timestamp > this.video.currentTime + 1) return timestamp;
     } catch { }
   }
-  // La vidéo montre-t-elle encore l'image du dernier tirage ? Sans instant exact, le
-  // compteur d'images peut bouger en retard ou une seule fois pour deux images, et
-  // rVFC omet des rappels : on les réunit, et on retire quand l'image suivante est due.
-  sameFrame(stamp, total, now) {
-    if (stamp !== undefined && this.lastStamp !== undefined) return stamp === this.lastStamp;
-    if (this.presented || total !== this.lastTotalFrames) return false;
-    if (!total) return this.lastTime === this.video.currentTime;
+  // La vidéo montre-t-elle encore l'image du dernier tirage ? L'instant exact tranche.
+  // Sans lui, le compteur d'images peut bouger en retard ou une seule fois pour deux
+  // images, et rVFC omet des rappels : on les réunit, et on retire quand l'image
+  // suivante est due. Ces indices évitent aussi de lire l'instant à chaque tour, sauf
+  // sous Chromium : la lecture y est gratuite et les indices trop en retard.
+  sameFrame(total, now) {
     const age = now - this.countedAt;
-    return !(age >= .75 * this.period && age < 4 * this.period);
+    const hint = this.presented || total !== this.lastTotalFrames
+      || (total ? age >= .75 * this.period && age < 4 * this.period : this.lastTime !== this.video.currentTime);
+    if (!hint && !chromium()) return true;
+    this.stamp = this.frameStamp();
+    if (this.stamp === undefined || this.lastStamp === undefined) return !hint;
+    // Un rappel l'emporte sur un instant qui n'aurait pas bougé, l'image ne peut pas
+    // rester figée. Ceux de Chromium arrivent un rafraîchissement après l'image.
+    return this.stamp === this.lastStamp && (chromium() || !this.presented);
   }
   // Un tirage au plus par rafraîchissement d'écran, dédupliqué par draw(). Cadencer
   // le rendu sur les seuls rappels rVFC perdait chaque image dont le rappel manquait :
@@ -914,8 +920,10 @@ export class ColorRenderer {
       const resized = canvas.width !== width || canvas.height !== height;
       const totalFrames = video.getVideoPlaybackQuality?.().totalVideoFrames;
       // 120-240 Hz displays must not re-upload duplicate 4K textures.
-      const stamp = this.frameStamp(), now = performance.now();
-      if (!force && !resized && this.sameFrame(stamp, totalFrames, now)) { this.presented = false; return; }
+      const now = performance.now();
+      this.stamp = undefined;
+      if (!force && !resized && this.sameFrame(totalFrames, now)) { this.presented = false; return; }
+      const stamp = this.stamp ?? this.frameStamp();
       if (resized) {
         const maximum = gl.getParameter(gl.MAX_TEXTURE_SIZE);
         if (video.videoWidth > maximum || video.videoHeight > maximum) throw new Error('Définition vidéo non prise en charge par le rendu des couleurs.');
