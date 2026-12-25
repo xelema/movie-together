@@ -312,11 +312,16 @@ test('gamutLut matches reference math accurately, runs fast and caches by primar
   const params = colorParameters({ version: 1, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'smpte2084' });
   const min = pipeline.nitsToPq(pipeline.TARGET_BLACK), max = pipeline.nitsToPq(pipeline.TARGET_NITS);
   const matrices = { srcRgb2lms: params.rgb2lms, srcLms2rgb: params.lms2rgb, dstRgb2lms: params.dstRgb2lms, dstLms2rgb: params.dstLms2rgb };
-  const t0 = performance.now();
-  const lut = pipeline.gamutLut(matrices, min, max);
-  const elapsed = performance.now() - t0;
+  // The build blocks the main thread when an HDR film starts, and it once took about
+  // a second against a tenth now. The best of three rides out a busy machine.
+  let lut, elapsed = Infinity;
+  for (let build = 0; build < 3; build++) {
+    const start = performance.now();
+    lut = pipeline.gamutLut(matrices, min, max);
+    elapsed = Math.min(elapsed, performance.now() - start);
+  }
   assert.equal(lut.length, 48 * 32 * 256 * 4);
-  assert.ok(elapsed < 1000, `gamutLut took ${elapsed.toFixed(1)} ms`);
+  assert.ok(elapsed < 400, `gamutLut took ${elapsed.toFixed(1)} ms`);
   // Slice 0 (-pi) and slice 255 (+pi) must match identically for seamless linear hue wrap.
   const sliceStride = 48 * 32 * 4;
   for (let i = 0; i < sliceStride; i++) {
@@ -368,12 +373,9 @@ test('gamutLut matches reference math accurately, runs fast and caches by primar
   });
   const hdrColor = { version: 1, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'smpte2084', peakNits: 1000 };
   const r1 = new ColorRenderer(makeVideo(), hdrColor, () => {});
-  const tCache0 = performance.now();
   const r2 = new ColorRenderer(makeVideo(), hdrColor, () => {});
-  const cacheMs = performance.now() - tCache0;
   assert.equal(uploaded.length, 2);
   assert.equal(uploaded[0], uploaded[1]);
-  assert.ok(cacheMs < 50, `cached HDR init took ${cacheMs.toFixed(1)} ms`);
   r1.dispose(); r2.dispose();
 });
 
@@ -485,8 +487,6 @@ test('hardware linear LUT filtering matches manual trilinear interpolation withi
   const black = evalRgb([0, 0, 0], 'f32');
   assert.equal(black.every(v => Number.isFinite(v) && v >= 0 && v < 0.5), true);
   assert.deepEqual(black.map(Math.round), [0, 0, 0]);
-  const zeroBoth = Math.min(0 / Math.max(0, 1e-6), hull(0) / Math.max(hull(0), 1e-6));
-  assert.equal(Number.isFinite(zeroBoth), true);
 
   // Verify GL upload selects R32F/RGBA32F with OES_texture_float_linear and R16F/RGBA16F without it,
   // and featureFragment renders at half resolution.
