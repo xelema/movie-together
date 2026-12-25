@@ -1,9 +1,9 @@
 # Diffusion mondiale depuis un seul serveur
 
-Recherche du 22 novembre 2026. Question posée : le serveur de Séoul est
-arrêté pour raison de coût, seul Amsterdam reste. Comment un ami à Séoul,
-y compris en 4G, peut-il regarder le même film qu'un ami à Paris sans
-coupure, et plus largement comment ouvrir le service au monde entier ?
+Recherche du 22 novembre 2026. Question posée : le service tient sur un seul
+serveur, à Amsterdam. Comment un ami à Séoul, y compris en 4G, peut-il
+regarder le même film qu'un ami à Paris sans coupure, et plus largement
+comment ouvrir le service au monde entier ?
 
 ## En bref
 
@@ -126,20 +126,20 @@ Sondes en lecture seule, le 22 novembre 2026 vers 23 h, heure de Paris.
 
 | Trajet | Mesure | Résultat |
 | --- | --- | --- |
-| Amsterdam vers VM Séoul (GCP) | ping, 10 paquets | 250,5 ms, gigue 0,1 ms, 0 % de perte |
-| Amsterdam vers VM Séoul | 1 flux TCP (ssh, BBR côté Amsterdam), 300 Mo | 54 Mbit/s, plafonné par la fenêtre de canal ssh de 2 Mo |
-| Amsterdam vers VM Séoul | 4 flux en parallèle, 600 Mo | 176 Mbit/s cumulés |
-| VM Séoul vers Amsterdam | connexion TCP | 255 ms (1 RTT) |
-| VM Séoul vers Amsterdam | premier octet HTTPS à froid | 770 ms (TCP, TLS 1.3, requête : 3 RTT) |
-| VM Séoul vers Amsterdam | premier octet, connexion réutilisée | 255 ms (1 RTT par requête) |
+| Amsterdam vers sonde en Corée | ping, 10 paquets | 250,5 ms, gigue 0,1 ms, 0 % de perte |
+| Amsterdam vers sonde en Corée | 1 flux TCP (ssh, BBR côté Amsterdam), 300 Mo | 54 Mbit/s, plafonné par la fenêtre de canal ssh de 2 Mo |
+| Amsterdam vers sonde en Corée | 4 flux en parallèle, 600 Mo | 176 Mbit/s cumulés |
+| Sonde en Corée vers Amsterdam | connexion TCP | 255 ms (1 RTT) |
+| Sonde en Corée vers Amsterdam | premier octet HTTPS à froid | 770 ms (TCP, TLS 1.3, requête : 3 RTT) |
+| Sonde en Corée vers Amsterdam | premier octet, connexion réutilisée | 255 ms (1 RTT par requête) |
 | Poste Paris vers Amsterdam | connexion TCP / premier octet chaud | 31 ms / 87 ms |
 | Amsterdam vers poste Paris | 1 flux ssh, 200 Mo | 436 Mbit/s |
-| VM Séoul vers CDN | point de présence servi | Bunny `KR1`, CloudFront `ICN57`, Cloudflare `ICN` |
+| Sonde en Corée vers CDN | point de présence servi | Bunny `KR1`, CloudFront `ICN57`, Cloudflare `ICN` |
 
-Limites : la VM Séoul est dans un datacenter Google, avec un transit
+Limites : la sonde était dans un datacenter coréen, avec un transit
 international bien meilleur que celui de KT, SK ou LG U+ en soirée. Ces
 chiffres sont un plafond, pas l'expérience d'un téléphone. Aucune séance
-réelle n'a laissé de télémétrie sur les deux serveurs (dossiers vides).
+réelle n'a laissé de télémétrie côté serveur (dossier vide).
 
 ## Pistes étudiées
 
@@ -152,7 +152,7 @@ réelle n'a laissé de télémétrie sur les deux serveurs (dossiers vides).
 | BBRv3 | Meilleur partage et ECN | noyau hors arbre | élevé | Non, pas dans Linux ni Ubuntu |
 | Plusieurs flux TCP par segment (requêtes Range) | Utile si un flux est bridé ou en concurrence (voir labo) | 0 | moyen | Demande plusieurs connexions : HTTP/2 multiplexe tout sur une seule |
 | Cloudflare proxy + Argo | TCP coupé près du spectateur, jusqu'à x2 | 5 $ + 0,10 $/Go | faible | Non : la vidéo hors Stream/R2 viole les conditions, et la Corée est souvent routée vers LAX ou HKG |
-| Relais VPS à Séoul (Vultr 5 à 6 $) | Équivalent à l'ancien serveur | 5 à 6 $/mois, 1 à 2 To | moyen | Plan B, c'est de nouveau un serveur à gérer |
+| Relais VPS à Séoul (Vultr 5 à 6 $) | Segments servis depuis la Corée | 5 à 6 $/mois, 1 à 2 To | moyen | Plan B, c'est un second serveur à gérer |
 
 ### CDN devant Amsterdam
 
