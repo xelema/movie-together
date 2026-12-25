@@ -60,3 +60,13 @@ test('a room still opens when hls.js never arrives', async ({ page }) => {
     await expect(page.locator('#watch')).toBeVisible({ timeout: 500 });
   }).toPass({ timeout: 15_000 });
 });
+
+test('entering a room asks for the room and the session together', async ({ page }) => {
+  await stubRoom(page); await visit(page);
+  await expect(page.locator('#name-dialog')).toBeVisible();
+  // La séance ne répond qu'une fois la session demandée : en série, l'entrée resterait bloquée.
+  const session = page.waitForRequest(request => request.url().endsWith('/api/session'));
+  await page.route(`**/api/rooms/${ROOM}`, async route => { await session; await route.fallback(); });
+  await enter(page);
+  await expect(page.locator('#watch')).toBeVisible();
+});

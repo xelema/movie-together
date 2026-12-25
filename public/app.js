@@ -827,7 +827,7 @@ async function enterRoom(id, name, context = {}) {
   }
   $('room-code').textContent = context.code ?? '';
   localStorage.setItem('nickname', name); showSettings(false);
-  const roomState = await api(`/api/rooms/${id}`); session = await api('/api/session'); await hlsEngine();
+  const [roomState, fresh] = await Promise.all([api(`/api/rooms/${id}`), api('/api/session'), hlsEngine()]); session = fresh;
   roomLanguages = roomState.languages ?? null;
   setScopeLanguages(roomLanguages ?? ['fr', 'ko', 'vi']); translate();
   disposePlayer(); activeRoom = id; roomMessage = null;
