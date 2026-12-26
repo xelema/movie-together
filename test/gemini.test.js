@@ -57,7 +57,6 @@ test('opening a session sends the Live Translate setup once connected', () => {
   });
   assert.deepEqual(setup.inputAudioTranscription, {});
   assert.deepEqual(setup.outputAudioTranscription, {});
-  assert.equal(setup.translationConfig, undefined);
   // La poignée de main acceptée n'a que ces cinq clés : toute clé en plus
   // au niveau setup est une régression (cf. translationConfig refusé).
   assert.deepEqual(Object.keys(setup).sort(),
@@ -86,6 +85,8 @@ test('audio captured during the handshake bursts out once setup completes', () =
   const socket = sockets[0];
   const pcm = Buffer.from([7, 1, 2, 3]);
   session.send(pcm);
+  // Le hub efface la trame juste après l'envoi : la file doit en tenir une copie.
+  pcm.fill(0);
   socket.emit('open');
   session.send(Buffer.from([9, 9]));
   // Rien ne part avant setupComplete : la file se vide ensuite d'un coup.
@@ -94,11 +95,8 @@ test('audio captured during the handshake bursts out once setup completes', () =
   assert.equal(socket.sent.length, 3);
   const [first, second] = socket.sent.slice(1);
   assert.equal(first.realtimeInput.audio.mimeType, 'audio/pcm;rate=16000');
-  assert.deepEqual(Buffer.from(first.realtimeInput.audio.data, 'base64'), pcm);
+  assert.deepEqual(Buffer.from(first.realtimeInput.audio.data, 'base64'), Buffer.from([7, 1, 2, 3]));
   assert.deepEqual(Buffer.from(second.realtimeInput.audio.data, 'base64'), Buffer.from([9, 9]));
-  // La copie de la file est indépendante : effacer la trame d'origine n'y
-  // touche pas (déjà vérifié ci-dessus, pcm intact après envoi).
-  assert.deepEqual(pcm, Buffer.from([7, 1, 2, 3]));
 });
 
 test('flush pushes two seconds of silence at once to close the phrase', () => {

@@ -266,8 +266,10 @@ test('une séance ordinaire écrit son journal client et serveur sur le disque',
   await expect.poll(() => page.evaluate(() => window.player?.memberId ?? null), { timeout: 20_000 }).toBeTruthy();
   const silent = await page.evaluate(() => window.player?.memberId ?? null);
   expect(silent, 'membre du participant en dérogation').toBeTruthy();
-  // Deux cadences d'envoi s'écoulent : aucune ne doit rien produire.
-  await page.waitForTimeout(12_000);
+  // Quitter la page fait partir tout de suite la file d'un client actif, et le
+  // serveur vide son journal chaque seconde : rien ne doit sortir ici.
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await page.waitForTimeout(2500);
   expect(derogation, `lots envoyés malgré la dérogation : ${derogation.join(', ')}`).toEqual([]);
   const afterwards = await journals(since);
   expect(afterwards.some(entry => entry.file.includes(silent)), 'journal client malgré la dérogation').toBe(false);
