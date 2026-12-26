@@ -1073,11 +1073,14 @@ test('a voice prise survives member journeys and member failures pause the room'
       // La permission sonore peut encore bloquer la lecture. La prise n'en
       // dépend pas, seulement du micro visible.
       if (await phone.locator('#allow-sound').isVisible()) await phone.locator('#allow-sound').tap();
+      // Une arrivée n'arrête plus la séance qu'un instant : la barre peut se
+      // replier entre l'apparition du micro et l'appui, qui est alors retenté.
       await expect(async () => {
-        if (await phone.locator('#voice-mic').isHidden()) await phone.locator('.plyr__video-wrapper').tap();
-        await expect(phone.locator('#voice-mic')).toBeVisible({ timeout: 2000 });
+        const mic = phone.locator('#voice-mic');
+        if (['starting', 'listening'].includes(await mic.getAttribute('data-state'))) return;
+        if (await mic.isHidden()) await phone.locator('.plyr__video-wrapper').tap();
+        await mic.tap({ timeout: 2000 });
       }).toPass({ timeout: 10_000 });
-      await phone.locator('#voice-mic').tap();
       await expect(phone.locator('#voice-mic')).toHaveAttribute('data-state', 'listening');
       await heardSpeech(phone);
       await phone.locator('#voice-mic').tap();
