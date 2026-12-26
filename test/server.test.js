@@ -158,6 +158,8 @@ test('authenticated upload, original video and audio, private rooms and access c
     const vendor = await request(`/vendor/${asset}`);
     assert.equal(vendor.status, 200);
     assert.equal(vendor.headers.get('cache-control'), 'public, max-age=86400');
+    // Un corps jamais lu garde la connexion ouverte et retarde la fermeture du serveur en fin de test.
+    await vendor.body.cancel();
   }
   assert.match((await request('/fonts/fonts.css')).headers.get('cache-control'), /^public, max-age=\d+$/);
   assert.deepEqual(await readFile(path.join(instance.store.directory(movie.id), 'source')), bytes);
