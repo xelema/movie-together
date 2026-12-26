@@ -313,7 +313,7 @@ function virtualTime(t) {
 
 test('a held member opens no socket before it joins, not even when the network returns', async t => {
   const advance = virtualTime(t);
-  const { win, sockets, hold } = fakeDom(t);
+  const { video, win, sockets, hold } = fakeDom(t);
   const { player } = hold();
   player.preload(answer({ phase: 'paused', position: 30 }));
   win.fire('online'); await advance(5000);
@@ -323,11 +323,16 @@ test('a held member opens no socket before it joins, not even when the network r
   player.backend = { setBufferGoal: (...goal) => goals.push(goal) };
   player.welcome('Alex'); player.join(answer({ phase: 'paused', position: 30 }));
   assert.equal(sockets.length, 1);
-  // It loads as far as everyone else once its clock is set, so that the join itself finds a quiet link.
-  player.ws.onopen(); await advance(100);
-  assert.deepEqual(goals, []);
+  // It loads as far as everyone else once the room can start with it, not before: what
+  // comes after the needed segments would slow them down.
+  player.ws.readyState = 1; player.activated = true; player.ws.onopen();
   for (let i = 0; i < 3; i++) player.clock.sample(performance.now() - 10, performance.now(), performance.now());
-  await advance(100);
+  let end = 36;
+  video.buffered = { length: 1, start: () => 0, end: () => end }; video.currentTime = 30;
+  deliver(player, { epoch: 1, phase: 'paused', position: 30, startsAt: null, duration: 1000 });
+  await advance(400);
+  assert.deepEqual(goals, []);
+  end = 40; await advance(400);
   assert.deepEqual(goals, [[8, 25, false]]);
 });
 
@@ -369,25 +374,27 @@ test('a member joins a playing room once it holds the film, without stopping it 
   assert.equal(entries[0].phase, 'playing');
 });
 
-test('a link that never catches up joins after four seconds, but not before the room is where the film starts', async t => {
+test('a link that never catches up joins after five seconds, but not before the room is where the film starts', async t => {
   const advance = virtualTime(t);
   const { video, sockets, hold } = fakeDom(t);
   const { player } = hold();
   video.buffered = { length: 1, start: () => 27, end: () => 31 };
   player.preload(playingAt(26), 40); video.currentTime = 28; video.fire('loadeddata');
   player.welcome('Alex'); player.join(playingAt(26), 40);
-  await advance(3900);
+  await advance(4900);
   assert.equal(sockets.length, 0);
   await advance(300);
   assert.equal(sockets.length, 1);
-  // Loaded from five seconds ahead, joined before that point: all of it would be thrown away.
+  // The room went back behind the dialog and the film is aimed again, five seconds ahead:
+  // joined before that point, all of it would be thrown away.
   const far = hold(), before = sockets.length;
-  video.buffered = { length: 1, start: () => 31, end: () => 34 };
-  far.player.preload(playingAt(26), 280); video.currentTime = 31; video.fire('loadeddata');
   far.player.welcome('Alex'); far.player.join(playingAt(26), 280);
-  await advance(4500);
+  await advance(3000);
+  video.buffered = { length: 1, start: () => 33, end: () => 36 };
+  far.player.entryAt = video.currentTime = 33;
+  await advance(3000);
   assert.equal(sockets.length, before);
-  await advance(500);
+  await advance(1000);
   assert.equal(sockets.length, before + 1);
 });
 

@@ -12,10 +12,10 @@ const ENTRY_LEAD_MAX = 5;
 const entryLead = rtt => Math.min(ENTRY_LEAD_MAX, rtt / 20);
 // The room keeps playing while the socket opens: loaded beyond `minBuffer`, in seconds.
 const ENTRY_MARGIN = 1;
-// Longest a newcomer waits for that, in milliseconds. After it the room waits for the
-// rest. Measured on three links (docs/playback.md): beyond 4 s the newcomer starts
-// later than by joining at once, and the room gains little.
-const ENTRY_CAP_MS = 4000;
+// Longest a newcomer waits for that once named, in milliseconds. Then the room waits
+// for the rest. Measured 280 ms away: up to 5 s the newcomer starts no later than by
+// joining at once, and past it the room gains nothing more (docs/playback.md).
+const ENTRY_CAP_MS = 5000;
 // Loaded beyond `minBuffer` behind the name dialog, in seconds: enough to follow the room.
 const ENTRY_BUFFER = 12;
 // Left alone on the name dialog, the film stops following the room after this long.
@@ -281,12 +281,7 @@ export class SyncPlayer {
       if (this.name) this.send({ type: 'identify', name: this.name });
       this.clock = new Clock(); this.lastMessage = performance.now(); this.sequence = 0;
       this.ping();
-      this.initialPings = setInterval(() => {
-        this.ping();
-        if (!this.clock.ready) return;
-        clearInterval(this.initialPings);
-        if (this.sparing) { this.sparing = false; this.tuneBuffer(); }
-      }, 60);
+      this.initialPings = setInterval(() => { this.ping(); if (this.clock.ready) clearInterval(this.initialPings); }, 60);
     };
     ws.onmessage = event => {
       if (this.disposed || this.ws !== ws) return;
@@ -450,8 +445,8 @@ export class SyncPlayer {
     }
     if (retune) this.tuneBuffer();
   }
-  // Until it has joined, a held member loads what that takes and no more: a busy link
-  // would slow the join down, and the viewer may still turn back.
+  // Until the room can start with it, a newcomer loads what that takes and no more: the
+  // segments after it would share the link with the ones everybody waits for.
   get bufferGoal() { return this.sparing ? this.sync.minBuffer + ENTRY_BUFFER : this.bufferSeconds; }
   tuneBuffer() { this.backend?.setBufferGoal?.(this.sync.minBuffer, this.bufferGoal, this.sparing); }
   // Keeps a phone awake while the film runs; the OS drops the lock when the tab hides.
@@ -709,6 +704,7 @@ export class SyncPlayer {
     if (force === false && !blockers.length) blockers = ['stalled'];
     const bufferedUntil = Math.max(position, bufferEnd(this.video) - this.offset);
     const complete = ready && bufferedUntil >= Math.min(this.state.duration ?? Infinity, this.target() + this.sync.minBuffer);
+    if (complete && this.sparing) { this.sparing = false; this.tuneBuffer(); }
     if (soon && (!complete || this.completeEpoch === this.state.epoch)) return;
     this.completeEpoch = complete ? this.state.epoch : null;
     // Where the span the playhead stands in begins: the room accepts a member parked

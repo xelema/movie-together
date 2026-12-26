@@ -85,9 +85,9 @@ export function pinSubtitleModes(controller) {
 // relieve the quota: a floor just over the reserve asks for no more than the
 // current fragment and the next one.
 export const RESERVE_MARGIN = 1;
-// What the segment reserve adds for a member that has not joined yet, in seconds: it
-// keeps a distant link busy between two segments, then leaves it quiet for the join.
-const SPARING_RESERVE = 5;
+// The segment reserve of a newcomer the room is waiting for, or about to: one segment
+// ahead keeps a distant link busy, more would delay the one that is needed first.
+const SPARING_RESERVE = { ahead: 5, parallel: 1 };
 const bufferLengths = (seconds, sparing) => ({ maxBufferLength: seconds, maxMaxBufferLength: sparing ? seconds : seconds * 2 });
 // Healthy playback needed after a fatal-error recovery before the budget refills.
 const HEALTHY_AFTER_RECOVERY_MS = 60_000;
@@ -123,7 +123,7 @@ export class HlsJsBackend {
     const Loader = window.Hls.DefaultConfig?.loader;
     const off = (() => { try { return localStorage.movieReserve === 'off'; } catch { return false; } })();
     const budget = off ? 0 : reserveBudget(globalThis.navigator?.deviceMemory, isMobileDevice());
-    this.reserve = Loader && budget ? new Reserve({ budget, ahead: sparing ? SPARING_RESERVE : undefined, fragments: (type, level) =>
+    this.reserve = Loader && budget ? new Reserve({ budget, ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
       (type === 'main' ? this.hls.levels : this.hls.audioTracks)?.[level]?.details?.fragments }) : null;
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
       if (frag.type === 'main') emit('reserve', { sn: frag.sn, hit: entry ? (entry.data ? 'ready' : 'pending') : 'miss',
@@ -186,7 +186,7 @@ export class HlsJsBackend {
   // The room's thresholds can change at runtime; hls.js reads its config live.
   setBufferGoal(minBuffer, bufferSeconds, sparing = false) {
     this.minBuffer = minBuffer;
-    this.reserve?.reach(sparing ? SPARING_RESERVE : undefined);
+    this.reserve?.pace(sparing ? SPARING_RESERVE : {});
     Object.assign(this.hls.config, { ...bufferLengths(bufferSeconds, sparing),
       maxBufferSize: bufferBytes(bufferSeconds, this.bitrate) });
   }

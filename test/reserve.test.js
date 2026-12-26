@@ -96,9 +96,9 @@ test('the reserve stops at its byte budget and its time horizon', async () => {
   const near = setup({ ahead: 8, parallel: 5 });
   near.reserve.take(near.lists.main[0]); near.reserve.refill();
   assert.deepEqual([...near.pending.keys()], ['main0_1']);
-  // Once the member has joined, the horizon moves out and the reserve goes on by itself.
-  near.reserve.reach();
-  assert.ok(near.pending.size > 1);
+  // Once the room can start with the newcomer, the horizon moves out and the reserve goes on by itself.
+  near.reserve.pace({});
+  assert.equal(near.pending.size, 2);
 });
 
 test('a failed fetch is dropped and the reserve waits before trying again', async () => {
