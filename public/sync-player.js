@@ -363,6 +363,13 @@ export class SyncPlayer {
     // Close to the end there is nothing left to be ahead of.
     return state.phase === 'playing' && target + lead + this.sync.minBuffer < state.duration ? target + lead : target;
   }
+  // Where what is loaded for the arrival begins, the aim until its first segment lands.
+  // The aim alone goes stale: the oldest segments leave the buffer as the playhead
+  // follows the room.
+  entryHead() {
+    const { video } = this;
+    return playableSpan(timeRanges(video.buffered), video.currentTime)?.start ?? this.entryAt + this.offset;
+  }
   // The room plays on while the name is typed. The playhead follows it through what is
   // loaded. It aims again only once the room is out of reach of the segment on its way,
   // because a seek outside the buffer throws that one away.
@@ -372,7 +379,7 @@ export class SyncPlayer {
     if (!this.name && performance.now() - this.entry.at > ENTRY_IDLE_MS) return;
     const target = this.target() + this.offset, span = playableSpan(timeRanges(video.buffered), target);
     if (span) { if (target - video.currentTime > 3 && span.end - target > 3) this.seekLocal(target); }
-    else if (target > bufferEnd(video) + (this.movie.maxSegmentSeconds ?? 10) || target < this.entryAt - ENTRY_LEAD_MAX - 1) this.seekLocal(this.entryAt = this.entryPoint() + this.offset);
+    else if (target > bufferEnd(video) + (this.movie.maxSegmentSeconds ?? 10) || target < this.entryHead() - ENTRY_LEAD_MAX - 1) this.seekLocal((this.entryAt = this.entryPoint()) + this.offset);
   }
   // The viewer agreed to join: the sound can be unlocked while the film still loads.
   welcome(name) { this.name = name; this.welcomedAt = performance.now(); this.autoActivate(); }
@@ -393,10 +400,7 @@ export class SyncPlayer {
     this.connect();
   }
   // Joining before the room gets to what was loaded for it would throw that away.
-  reached() {
-    const { video } = this, head = playableSpan(timeRanges(video.buffered), video.currentTime)?.start ?? this.entryAt;
-    return this.target() + this.offset >= Math.min(head, this.entryAt) - HEAD_GAP;
-  }
+  reached() { return this.target() + this.offset >= this.entryHead() - HEAD_GAP; }
   loaded() {
     const { video } = this, target = this.target(), end = playableSpan(timeRanges(video.buffered), target + this.offset)?.end;
     return this.activated && video.readyState >= 3 && !video.seeking && (!this.colorRenderer || this.colorRenderer.ready) &&
@@ -483,8 +487,7 @@ export class SyncPlayer {
     if (this.failure) return;
     const url = `/media/${movie.id}/${this.rendition.manifest}`;
     const timelineOffset = this.rendition.timelineOffset ?? 0;
-    const start = this.held ? this.entryPoint() : this.target();
-    this.entryAt = start + timelineOffset;
+    const start = this.entryAt = this.held ? this.entryPoint() : this.target();
     this.backend = createBackend(this.video, url,
       { timelineOffset, bufferSeconds: this.bufferGoal, minBuffer: this.sync.minBuffer, sparing: this.sparing, bitrate: movie.bitrate,
         startPosition: start > 0 ? start + timelineOffset : -1 },

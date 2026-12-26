@@ -325,7 +325,12 @@ test('a held member opens no socket before it joins, not even when the network r
   assert.equal(sockets.length, 1);
   // It loads as far as everyone else once the room can start with it, not before: what
   // comes after the needed segments would slow them down.
-  player.ws.readyState = 1; player.activated = true; player.ws.onopen();
+  const sent = [];
+  Object.assign(player.ws, { readyState: 1, send: message => sent.push(JSON.parse(message).type) });
+  player.activated = true; player.ws.onopen();
+  // The room waits for the first three round trips: they leave close together.
+  await advance(150);
+  assert.equal(sent.filter(type => type === 'ping').length, 3);
   for (let i = 0; i < 3; i++) player.clock.sample(performance.now() - 10, performance.now(), performance.now());
   let end = 36;
   video.buffered = { length: 1, start: () => 0, end: () => end }; video.currentTime = 30;
@@ -443,6 +448,20 @@ test('the film follows a room that plays behind the name dialog, inside what is 
   // A seek back leads there as well.
   player.preload(answer({ phase: 'paused', position: 5 }));
   assert.equal(video.currentTime, 5);
+});
+
+test('a room that went back behind the oldest segment kept is aimed at again', t => {
+  virtualTime(t);
+  const { video, hold } = fakeDom(t);
+  const { player } = hold();
+  player.preload(playingAt(26), 40); video.currentTime = 28; video.fire('loadeddata');
+  // The playhead followed the room for a while, and the start of the film was dropped.
+  video.buffered = { length: 1, start: () => 60, end: () => 140 }; video.currentTime = 120;
+  // Still inside what is kept: nothing to load again.
+  player.preload(playingAt(70), 40);
+  assert.equal(video.currentTime, 120);
+  player.preload(playingAt(40), 40);
+  assert.equal(video.currentTime, 42);
 });
 
 test('after a server restart the player stops retrying once the room is gone', async t => {
