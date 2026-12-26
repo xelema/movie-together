@@ -11,7 +11,10 @@ test('hdr content follows the screen: shader on sdr, native on hdr, force shader
   test.setTimeout(150_000);
   const context = await browser.newContext(), page = await context.newPage();
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000);
+  const workers = [];
+  page.on('worker', worker => workers.push(new URL(worker.url()).pathname));
   await page.addInitScript(() => {
+    if (location.hash.includes('worker=off')) window.Worker = undefined;
     const real = window.matchMedia, listeners = new Set();
     const fake = {
       matches: false, media: '(dynamic-range: high)', onchange: null,
@@ -89,8 +92,10 @@ test('hdr content follows the screen: shader on sdr, native on hdr, force shader
       test.skip(true, 'webgl-unavailable: no WebGL2 context with high-float fragment precision');
     }
 
-    // Ecran SDR : le shader tone-map couvre la video.
+    // Ecran SDR : le shader tone-map couvre la video. Sa table de gamut vient d'un
+    // worker que la CSP de l'application laisse demarrer.
     await expect(page.locator('.color-canvas')).toHaveAttribute('data-ready', 'true', { timeout: 15_000 });
+    expect(workers).toContain('/color-lut-worker.js');
     // Fenetre sur un ecran HDR : le natif prend le relais, le canvas est retire.
     await page.evaluate(() => window.__hdr.set(true));
     await expect(page.locator('.color-canvas')).toHaveCount(0);
@@ -104,6 +109,11 @@ test('hdr content follows the screen: shader on sdr, native on hdr, force shader
     await page.evaluate(() => { window.__hdrSupported = false; window.__hdr.set(true); });
     await expect.poll(() => page.evaluate(() => window.player?.hdrPipeline === false && !window.player?.probing)).toBe(true);
     await expect(page.locator('.color-canvas')).toHaveAttribute('data-ready', 'true');
+    // Un navigateur sans worker garde le calcul sur place : le shader s'affiche aussi.
+    workers.length = 0;
+    await reenter(`#room=${roomId}&worker=off`);
+    await expect(page.locator('.color-canvas')).toHaveAttribute('data-ready', 'true', { timeout: 15_000 });
+    expect(workers).toEqual([]);
     // #hdr=shader court-circuite le passthrough meme quand tout confirme.
     await reenter(`#room=${roomId}&hdr=shader`);
     await expect(page.locator('.color-canvas')).toHaveAttribute('data-ready', 'true', { timeout: 15_000 });
