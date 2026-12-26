@@ -91,8 +91,9 @@ précédente. Aucun média n'est servi par un bucket public.
 ## Synchronisation
 
 Le serveur est l'autorité pour lecture, pause et position. Il utilise une horloge
-monotone et programme un départ commun une seconde dans le futur, acquitté par
-tous les participants. Les rapports des lecteurs arrivent toutes les 200 ms.
+monotone et programme un départ commun dans le futur, acquitté par tous les
+participants. L'annonce précède ce départ de 250 ms à une seconde, selon la
+connexion la plus lente. Les rapports des lecteurs arrivent toutes les 200 ms.
 
 - Par défaut en production, 20 secondes chargées avant reprise ; pause préventive sous 5 secondes.
 - Un lecteur bloqué, absent ou décalé de plus de 350 ms provoque une pause commune.

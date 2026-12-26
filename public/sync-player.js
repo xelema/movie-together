@@ -15,6 +15,8 @@ export class Clock {
   }
   get best() { return this.samples.reduce((best, sample) => !best || sample.rtt < best.rtt ? sample : best, null); }
   get offset() { return this.best?.offset ?? 0; }
+  // The slowest of the last three round trips: what the link does now, not at its best.
+  get worst() { return Math.max(...this.samples.slice(-3).map(sample => sample.rtt)); }
   get ready() { return this.samples.length >= 3 && this.best.rtt < 1200; }
 }
 
@@ -51,6 +53,7 @@ export class SyncPlayer {
     this.listen(video, 'loadedmetadata', () => { this.applyTrackChoices(); this.tracks(); this.positionSubtitles(); });
     this.listen(video, 'loadeddata', () => { this.decoded = true; });
     this.listen(video, 'emptied', () => { this.decoded = false; });
+    this.listen(video, 'seeked', () => this.reportSoon());
     this.listen(video.textTracks, 'addtrack', event => {
       this.listen(event.track, 'cuechange', () => this.onSubtitleCueChange(event.track));
       this.positionSubtitles();
@@ -412,7 +415,7 @@ export class SyncPlayer {
       { timelineOffset, bufferSeconds: this.bufferSeconds, minBuffer: this.sync.minBuffer, bitrate: movie.bitrate,
         startPosition: this.target() > 0 ? this.target() + timelineOffset : -1 },
       { onTracksChanged: () => { this.applyTrackChoices(); this.tracks(); },
-        onBuffered: () => { if (this.video.readyState >= 3) this.recovering = false; },
+        onBuffered: () => { if (this.video.readyState >= 3) this.recovering = false; this.reportSoon(); },
         onStalled: () => { this.pauseLocal(); this.report(false); this.recovering = true; },
         onFatal: message => this.failPlayback(message),
         onEvent: (type, fields) => this.emit(type, fields) });
@@ -557,7 +560,10 @@ export class SyncPlayer {
     if (action.seekTo !== undefined) this.seekLocal(action.seekTo);
     if (action.scheduleStart) {
       clearTimeout(this.startTimer); this.scheduled = this.state.startsAt;
-      this.startTimer = setTimeout(() => this.begin(), action.startIn);
+      // A start already due begins here: the report that follows a state would
+      // otherwise find the element paused and call it a drift.
+      if (action.startIn) this.startTimer = setTimeout(() => this.begin(), action.startIn);
+      else this.begin();
     }
     if (action.reportUnready) this.report(false);
     const rate = action.rate ?? (action.normalizeRate ? 1 : undefined);
@@ -569,6 +575,8 @@ export class SyncPlayer {
   }
   async begin() {
     this.startTimer = null;
+    // A bar gesture is settling: its seek is about to move the room, which announces another start.
+    if (this.seekTimer) return;
     if (!canBegin({ state: this.state, scheduled: this.scheduled, activated: this.activated,
       failure: this.failure, hidden: document.hidden,
       silent: performance.now() - this.lastMessage > this.silenceMs })) return;
@@ -586,7 +594,12 @@ export class SyncPlayer {
       this.activated = false; this.activationBlocked = error.name === 'NotAllowedError'; this.emitFlags(error.name); this.onActivation(false); this.report(false);
     }
   }
-  report(force) {
+  // A room that is not playing may be waiting for this member alone. When a landed
+  // seek or a received segment completes what it needs to start, it learns it now, not
+  // at the next tick. Only that turn is worth a message of its own: segments can arrive
+  // by the dozen, and the room drops what exceeds a socket's budget.
+  reportSoon() { if (this.state && this.state.phase !== 'playing' && !this.activating) this.report(undefined, true); }
+  report(force, soon = false) {
     if (!this.state) return;
     // The film stands paused under a progress-bar gesture whose seek has not left
     // yet. Reported as drift, that pause froze the room, and the seek then carried
@@ -615,6 +628,9 @@ export class SyncPlayer {
     // An event-forced report with every gate green means the element itself stalled.
     if (force === false && !blockers.length) blockers = ['stalled'];
     const bufferedUntil = Math.max(position, bufferEnd(this.video) - this.offset);
+    const complete = ready && bufferedUntil >= Math.min(this.state.duration ?? Infinity, this.target() + this.sync.minBuffer);
+    if (soon && (!complete || this.completeEpoch === this.state.epoch)) return;
+    this.completeEpoch = complete ? this.state.epoch : null;
     // Where the span the playhead stands in begins: the room accepts a member parked
     // a few frames past its position when that is the first picture it can show.
     const head = playableSpan(timeRanges(this.video.buffered), this.video.currentTime)?.start;
@@ -623,7 +639,7 @@ export class SyncPlayer {
     this.send({ type: 'report', epoch: this.state.epoch, sequence, position,
       bufferedUntil,
       bufferedStart,
-      ready,
+      ready, rtt: this.clock.ready ? Math.round(this.clock.worst) : undefined,
       blockers: ready ? undefined : blockers, failure: this.failure ?? null,
       ackStartsAt: ready && this.scheduled === this.state.startsAt ? this.scheduled : null });
     // Le journal ne garde que les rapports dont la situation a changé.

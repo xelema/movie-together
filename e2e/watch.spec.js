@@ -485,6 +485,9 @@ test('track and settings choices stay viewer-local while only the transport move
     await host.evaluate(() => window.player.command('seek', 5));
     await host.locator('#screen').focus();
     await expect.poll(() => guest.locator('#video').evaluate(video => video.currentTime)).toBeLessThan(15);
+    // The start that follows the rewind brings back a bar the pointer rests on. Let
+    // it happen first: it can now come sooner than the fade the click below asks for.
+    await ensurePlaying();
     // Clicking the picture only swaps the controls and cursor, never playback:
     // a playing room keeps playing through the toggle.
     await showControls(host);
