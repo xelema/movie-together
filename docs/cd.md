@@ -17,9 +17,10 @@ Docker, les ports et Caddy en `sudo`.
 ### Déclenchement
 
 Le workflow **Deploy** écoute la fin du workflow **Checks** sur `main`
-(`workflow_run`) et ne fait rien si la conclusion n'est pas `success`. Il peut aussi
-être lancé à la main (`workflow_dispatch`, avec un `sha` en option) pour redéployer un
-commit précis.
+(`workflow_run`) et ne fait rien si la conclusion n'est pas `success`. Seul un push sur
+`main` de ce dépôt déploie : une pull request ouverte depuis la branche `main` d'un fork
+déclenche aussi l'écoute, mais son job est sauté. Le workflow peut aussi être lancé à la
+main (`workflow_dispatch`, avec un `sha` en option) pour redéployer un commit précis.
 
 Le commit déployé est `workflow_run.head_sha`, c'est-à-dire **exactement le commit
 testé**, et non la tête de `main` au moment du déploiement.
