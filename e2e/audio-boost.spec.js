@@ -103,12 +103,15 @@ test('le volume de l\'élément atteint le graphe, sauf là où le gain est refu
     await page.evaluate(() => { document.getElementById('tone').volume = 0.5; });
     if (apple) {
       // WebKit : curseur et muet n'ont plus d'effet une fois l'élément routé, le
-      // gain du lecteur y est donc refusé pour que le film reste baissable.
+      // gain du lecteur y est donc refusé pour que le film reste baissable. Une
+      // fenêtre d'analyse isolée peut tomber sur un trou du signal : la mesure se
+      // répète, un réglage qui agirait vraiment resterait à 0,5 ou à 0.
+      const ratio = async () => (await page.evaluate(() => window.readTone())) / full;
       await page.waitForTimeout(700);
-      expect(await page.evaluate(() => window.readTone()) / full).toBeGreaterThan(0.9);
+      await expect.poll(ratio, { timeout: 5000 }).toBeGreaterThan(0.9);
       await page.evaluate(() => { document.getElementById('tone').muted = true; });
       await page.waitForTimeout(700);
-      expect(await page.evaluate(() => window.readTone()) / full).toBeGreaterThan(0.9);
+      await expect.poll(ratio, { timeout: 5000 }).toBeGreaterThan(0.9);
     } else {
       // Un changement de volume se joue en fondu court : la mesure attend que le
       // rapport se soit posé plutôt que de lire une valeur de transition.

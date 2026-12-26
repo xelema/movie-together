@@ -296,7 +296,13 @@ test('authenticated upload, original video and audio, private rooms and access c
 test('admin tunes operational settings at runtime and they persist', async t => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'movie-night-test-'));
   const origin = 'http://localhost:3000';
-  t.after(async () => rm(dataDir, { recursive: true, force: true }));
+  const instances = [];
+  // Servers first, folder last, in one hook: a failing rm in a hook of its own
+  // would skip the close and leave the run hanging.
+  t.after(async () => {
+    for (const instance of instances) await instance.close();
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5 });
+  });
   // A ready movie seeded on disk gives the room cap something to hold.
   const movieId = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
   await mkdir(path.join(dataDir, 'movies', movieId), { recursive: true });
@@ -306,6 +312,7 @@ test('admin tunes operational settings at runtime and they persist', async t => 
   const boot = async () => {
     const instance = createApplication({ dataDir, password: 'test-password-long-enough', origin,
       env: { MIN_BUFFER_SECONDS: '20', LOW_BUFFER_SECONDS: '5' } });
+    instances.push(instance);
     await new Promise(resolve => instance.server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${instance.server.address().port}`;
     const request = (url, { cookie, method = 'GET', body } = {}) => fetch(base + url, {
@@ -344,7 +351,6 @@ test('admin tunes operational settings at runtime and they persist', async t => 
     { minBuffer: 12, lowBuffer: 4, maxRooms: 1 });
   await first.instance.close();
   const second = await boot();
-  t.after(() => second.instance.close());
   const reloaded = valuesOf(await (await second.request('/api/settings', { cookie: second.cookie })).json());
   assert.equal(reloaded.minBuffer, 12);
   assert.equal(reloaded.maxRooms, 1);

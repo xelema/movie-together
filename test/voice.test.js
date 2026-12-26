@@ -516,7 +516,6 @@ test('malformed voice input is refused at the boundary', async t => {
   assert.equal(invalid.error, 'invalid');
   send(a, 'start', 'fr');
   await a.waitFor(m => m.state === 'started' && m.utterance !== undefined, a.messages.length);
-  assert.ok(true);
 });
 
 test('a voice room without a configured service reports unavailable', async t => {
