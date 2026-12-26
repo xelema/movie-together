@@ -165,6 +165,7 @@ async function browserShots(page, film, rendition, shots, w, h) {
     video.pause();
     let renderer, failure;
     if (colorNeedsRenderer(rendition.color)) renderer = new ColorRenderer(video, rendition.color, message => { failure = message; });
+    await renderer?.prepared;
     const seek = t => Promise.race([new Promise(resolve => video.addEventListener('seeked', resolve, { once: true })),
       sleep(20_000).then(() => { throw new Error(`seek navigateur trop long @${t}`); })]);
     const b64 = buffer => { let s = ''; for (let i = 0; i < buffer.length; i += 32768) s += String.fromCharCode(...buffer.subarray(i, i + 32768)); return btoa(s); };
@@ -234,6 +235,7 @@ async function perfRun(page, film, rendition, seconds) {
     let renderer;
     if (colorNeedsRenderer(rendition.color)) {
       renderer = new ColorRenderer(video, rendition.color, message => { throw new Error(message); });
+      await renderer.prepared;
       renderer.displayWidth = video.videoWidth; renderer.displayHeight = video.videoHeight;
     }
     let presented = 0;

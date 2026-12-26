@@ -765,3 +765,142 @@ test('the WebGL context is requested on the high-performance GPU', t => {
   assert.equal(attributes.preserveDrawingBuffer, false);
   renderer.dispose();
 });
+
+// The tables are cached per module instance: each case loads its own copy.
+let copies = 0;
+async function tableBench(t, makeWorker) {
+  const { ColorRenderer: Renderer } = await import(`../public/color-renderer.js?tables=${++copies}`);
+  runAs(t, 'Google Inc.');
+  const saved = ['document', 'window', 'ResizeObserver', 'Worker'].map(key => [key, globalThis[key]]);
+  t.after(() => { for (const [key, value] of saved) if (value === undefined) delete globalThis[key]; else globalThis[key] = value; });
+  const bench = { programs: 0, draws: 0, tables: [], workers: [], failures: [], canvas: null };
+  const gl = new Proxy({
+    NO_ERROR: 0, getParameter: () => 8192, getShaderParameter: () => true, getProgramParameter: () => true,
+    getShaderPrecisionFormat: () => ({ precision: 23 }), getExtension: name => name === 'OES_texture_float_linear' ? {} : null,
+    createProgram() { bench.programs++; return {}; }, createTexture: () => ({}), getError: () => 0,
+    drawArrays() { bench.draws++; }, texImage3D(...args) { bench.tables.push(args[9]); },
+    readPixels(x, y, w, h, f, ty, pixel) { pixel[0] = x & 255; },
+  }, { get: (target, prop) => (prop in target ? target[prop] : /^[A-Z_0-9]+$/.test(String(prop)) ? 0 : () => {}) });
+  globalThis.window = { devicePixelRatio: 1, addEventListener() {}, removeEventListener() {} };
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.document = { hidden: false, createElement: tag => {
+    const listeners = {};
+    const node = { className: '', style: {}, dataset: {}, width: 0, height: 0, setAttribute() {}, remove() {}, getContext: () => gl,
+      addEventListener(name, fn) { listeners[name] = fn; }, removeEventListener() {},
+      fire: name => listeners[name]({ preventDefault() {} }) };
+    if (tag === 'canvas') bench.canvas = node;
+    return node;
+  } };
+  globalThis.Worker = makeWorker === undefined ? class {
+    constructor(url, options) { Object.assign(this, { url: String(url), options, terminated: false }); bench.workers.push(this); }
+    postMessage(message) { this.message = message; }
+    terminate() { this.terminated = true; }
+  } : makeWorker;
+  // Like in load(), the renderer comes before the first picture unless told otherwise.
+  bench.create = (readyState = 0) => {
+    const video = {
+      readyState, videoWidth: 1920, videoHeight: 1080, currentTime: 1, paused: false, style: {},
+      addEventListener() {}, removeEventListener() {}, parentElement: { append() {} },
+      textTracks: { addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {} },
+      requestVideoFrameCallback: () => 1, cancelVideoFrameCallback() {},
+    };
+    const renderer = new Renderer(video, { version: 1, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'smpte2084', peakNits: 1000 },
+      message => bench.failures.push(message));
+    video.readyState = 4;
+    return renderer;
+  };
+  return bench;
+}
+const reply = () => ({ data: { gamut: new Float32Array(48 * 32 * 256 * 4), noise: new Uint8Array(64 * 64) } });
+
+test('the gamut table comes from a worker, and nothing is drawn before it arrives', async t => {
+  const bench = await tableBench(t);
+  const renderer = bench.create(), other = bench.create();
+  assert.equal(bench.workers.length, 1, 'two renderers waiting for the same table share one worker');
+  const [worker] = bench.workers;
+  assert.match(worker.url, /\/public\/color-lut-worker\.js$/);
+  assert.deepEqual(worker.options, { type: 'module' });
+  renderer.draw();
+  assert.deepEqual([bench.tables.length, bench.draws, renderer.ready], [0, 0, undefined]);
+  other.dispose();
+
+  // The real worker script answers, with the very table the main thread would have computed.
+  const saved = globalThis.self;
+  t.after(() => { if (saved === undefined) delete globalThis.self; else globalThis.self = saved; });
+  let answer;
+  globalThis.self = { postMessage: (data, transfer) => { answer = { data, transfer }; } };
+  await import('../public/color-lut-worker.js');
+  globalThis.self.onmessage({ data: structuredClone(worker.message) });
+  const { matrices, min, max } = worker.message;
+  assert.equal(Buffer.compare(Buffer.from(answer.data.gamut.buffer), Buffer.from(pipeline.gamutLut(matrices, min, max).buffer)), 0);
+  assert.deepEqual(answer.data.noise, pipeline.blueNoise(64));
+  assert.deepEqual(answer.transfer, [answer.data.gamut.buffer, answer.data.noise.buffer]);
+  worker.onmessage({ data: answer.data });
+  await Promise.all([renderer.prepared, other.prepared]);
+  assert.equal(worker.terminated, true);
+  assert.equal(bench.tables.length, 1, 'a renderer disposed meanwhile uploads nothing');
+  assert.equal(bench.tables[0], answer.data.gamut);
+  assert.equal(renderer.ready, true);
+  assert.ok(bench.draws > 0);
+
+  // Once cached, the next renderer starts no worker and draws the first picture.
+  const next = bench.create(); next.draw();
+  assert.deepEqual([bench.workers.length, bench.tables.length, next.ready], [1, 2, true]);
+  assert.equal(bench.tables[1], answer.data.gamut);
+  renderer.dispose(); next.dispose();
+});
+
+test('a context lost while the table is computed is rebuilt once, whichever comes back first', async t => {
+  for (const tableFirst of [false, true]) {
+    const bench = await tableBench(t), renderer = bench.create(), { canvas, workers: [worker] } = bench;
+    const programs = bench.programs;
+    const deliver = async () => { worker.onmessage(reply()); await renderer.prepared; };
+    canvas.fire('webglcontextlost');
+    if (tableFirst) {
+      await deliver();
+      assert.deepEqual([bench.programs, bench.tables.length, bench.draws], [programs, 0, 0], 'nothing is sent to a lost context');
+    }
+    canvas.fire('webglcontextrestored');
+    if (!tableFirst) {
+      assert.deepEqual([bench.programs, bench.tables.length, bench.draws], [programs * 2, 0, 0], 'the main thread does not compute the table too');
+      await deliver();
+    }
+    assert.deepEqual([bench.programs, bench.tables.length], [programs * 2, 1]);
+    assert.equal(renderer.ready, true);
+    assert.deepEqual(bench.failures, []);
+    renderer.dispose();
+  }
+  // Given up on, the renderer stays down when the table finally lands.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const bench = await tableBench(t), renderer = bench.create();
+  bench.canvas.fire('webglcontextlost'); t.mock.timers.tick(2000);
+  bench.workers[0].onmessage(reply()); await renderer.prepared;
+  assert.deepEqual([renderer.failed, bench.failures.length, bench.tables.length, bench.draws], [true, 1, 0, 0]);
+  renderer.dispose();
+});
+
+test('a renderer built over a playing film draws at once, a wait would freeze the room', async t => {
+  const bench = await tableBench(t), renderer = bench.create(4);
+  assert.deepEqual([bench.workers.length, bench.tables.length, renderer.ready], [0, 1, true]);
+  renderer.dispose();
+});
+
+test('without a usable worker the main thread computes the table as before', async t => {
+  for (const refused of [null, class { constructor() { throw new Error('SecurityError'); } }]) {
+    const bench = await tableBench(t, refused), renderer = bench.create();
+    assert.deepEqual([renderer.prepared, bench.tables.length], [undefined, 1], 'computed as soon as it is built');
+    renderer.draw();
+    assert.equal(renderer.ready, true);
+    renderer.dispose();
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const giveUp of [worker => worker.onerror({}), () => t.mock.timers.tick(10_000)]) {
+    const bench = await tableBench(t), renderer = bench.create();
+    assert.equal(bench.tables.length, 0);
+    giveUp(bench.workers[0]); await renderer.prepared;
+    assert.equal(bench.workers[0].terminated, true);
+    assert.deepEqual([bench.tables.length, renderer.ready], [1, true]);
+    assert.ok(bench.tables[0].some(value => value > 0));
+    renderer.dispose();
+  }
+});

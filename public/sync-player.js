@@ -401,8 +401,6 @@ export class SyncPlayer {
       this.failPlayback('Ce film utilise un codec vidéo que cet appareil ne peut pas lire.');
       return;
     }
-    this.hdrPipeline = undefined; this.probing = false; this.updateColorPath();
-    if (this.failure) return;
     const url = `/media/${movie.id}/${this.rendition.manifest}`;
     const timelineOffset = this.rendition.timelineOffset ?? 0;
     this.backend = createBackend(this.video, url,
@@ -415,6 +413,12 @@ export class SyncPlayer {
         onEvent: (type, fields) => this.emit(type, fields) });
     if (!this.backend) { this.failPlayback('Ce navigateur ne permet pas la lecture HLS.'); return; }
     this.offset = this.backend.timelineOffset;
+    // After the engine: the first film requests are in flight while the renderer sets up.
+    this.hdrPipeline = undefined; this.probing = false; this.updateColorPath();
+    if (this.failure) {
+      this.backend.destroy(); this.backend = null;
+      this.video.removeAttribute('src'); this.video.load();
+    }
   }
   // On an HDR screen the native video already presents PQ/HLG correctly (the
   // passthrough equivalent of mpv, at zero GPU cost), so the tone-map shader
