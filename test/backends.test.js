@@ -230,6 +230,11 @@ test('the adapter floors hls.js just over the reserve, and follows a new reserve
     assert.equal(created.config.maxMaxBufferLength, 60);
     created.config.maxMaxBufferLength = 3;
     assert.equal(created.config.maxMaxBufferLength, 13);
+    // Behind the name dialog the goal is a ceiling as well: hls.js would otherwise go up to twice as far.
+    const held = new HlsJsBackend({ querySelectorAll: () => [] }, '/m.m3u8', { bufferSeconds: 20, minBuffer: 8, sparing: true }, {});
+    assert.deepEqual([created.config.maxBufferLength, created.config.maxMaxBufferLength], [20, 20]);
+    held.setBufferGoal(8, 25);
+    assert.deepEqual([created.config.maxBufferLength, created.config.maxMaxBufferLength], [25, 50]);
   } finally {
     restore(); globalThis.window = saved; globalThis.URL = savedURL; globalThis.Blob = savedBlob;
   }

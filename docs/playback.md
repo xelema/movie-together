@@ -485,6 +485,43 @@ les autres, au lieu de rester en pause jusqu'à ce que la salle s'arrête pour l
 Le temps accordé pour acquitter le départ se compte depuis l'annonce
 (`startDelay` + 500 ms), il ne raccourcit donc pas avec l'avance.
 
+## Arrivée dans une séance en cours
+
+Rejoindre une séance la fige pour tout le monde jusqu'à ce que l'arrivant ait
+`minBuffer` secondes de film. Le lecteur charge donc le film avant d'ouvrir le
+WebSocket, pendant que le spectateur tape son pseudo. Il est alors « retenu »
+(`held`, `public/sync-player.js`) : la salle ne le connaît pas, il ne joue rien et ne
+demande pas le son. Annuler la boîte du pseudo le démonte.
+
+`GET /api/rooms/:id` donne l'état de la salle et `serverNow`, l'heure sur l'horloge de
+`startsAt`. Le lecteur en déduit où en est un film en cours et le charge un peu plus
+loin, d'un vingtième de seconde par milliseconde d'aller-retour, 5 s au plus : ce que la
+salle joue pendant que les premiers segments voyagent serait téléchargé pour rien. Tant
+que la boîte reste ouverte, la tête de lecture suit la salle à l'intérieur du tampon. Un
+seek hors du tampon annulerait les segments en route, il n'a lieu que si la salle est
+hors de portée du segment attendu. Au bout de deux minutes le film cesse de suivre.
+
+Avant l'inscription, le lecteur ne vise que `minBuffer` + 12 s et la réserve n'ajoute que
+5 s, un segment à la fois. Les segments suivants partageraient le lien avec ceux que la
+salle va attendre, et le spectateur peut encore renoncer. Les objectifs habituels
+reviennent dès que la salle peut partir avec lui.
+
+Une fois le pseudo validé, la salle est relue, car le film ou la position ont pu changer.
+
+- La salle ne joue pas : le spectateur la rejoint aussitôt, il n'arrête personne.
+- La salle joue : il attend d'avoir `minBuffer` + 1 s devant elle, le son débloqué et une
+  image prête. La salle ne s'arrête alors que le temps de l'inscription et du départ
+  commun.
+
+Cette attente est bornée à 5 s après la validation. Sur un lien trop lent pour finir à
+temps, la salle attend le reste, comme avant. L'attente dépasse cette borne dans un seul
+cas : la salle n'a pas encore atteint le début de ce qui est chargé, et la rejoindre plus
+tôt ferait tout jeter. La borne vient d'une mesure à 280 ms d'aller-retour et 40 Mbit/s :
+jusqu'à 5 s, l'arrivant voit le film bouger au plus tard au même moment qu'en rejoignant
+tout de suite, et la salle s'arrête moins longtemps. À 6 s il attend plus d'une seconde de
+plus et la salle n'y gagne rien. L'événement `entry` du journal (`docs/telemetry.md`) donne l'attente
+et l'avance de chaque arrivée.
+
 ## Gestes sur la barre de progression
 
 Un glissé sur la barre Plyr émet un `input` par mouvement de pointeur (environ

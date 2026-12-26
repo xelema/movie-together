@@ -44,6 +44,10 @@ vocabulaire partage.
   Tout rapport anterieur est invalide : la preparation recommence a zero.
   Demander la lecture d'une seance en pause n'est pas un freeze : rien n'a bouge
   depuis, les rapports recus pendant cette pause restent valables.
+- **Arrivee** : un participant charge le film avant de rejoindre la seance, parce que
+  la rejoindre la fige. Pendant que le pseudo se saisit, il est **retenu** (held) : la
+  seance ne le connait pas encore. Si elle joue, il ne la rejoint qu'une fois son
+  tampon pret, ou au bout de quelques secondes.
 - **Seance instrumentee** (probe) : une seance creee avec le drapeau `probe`.
   Elle n'expire pas et survit aux redemarrages du serveur tant que son film
   reste pret. Elle sert a verifier le fonctionnement sur un appareil reel. Le

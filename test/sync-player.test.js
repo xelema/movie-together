@@ -51,6 +51,14 @@ function fakeDom(t) {
   define('navigator', { onLine: true });
   let player;
   const activations = [];
+  // A member that has not joined yet: load() only records the film, no engine runs here.
+  const hold = () => {
+    player = new SyncPlayer({ video, roomId: 'room', held: true, onStatus() {}, onState() {}, onTracks() {},
+      onActivation: on => activations.push(on) });
+    const loaded = [];
+    player.load = movie => { loaded.push(movie.id); Object.assign(player, { movie, failure: null }); player.entryAt = player.entryPoint(); };
+    return { player, loaded };
+  };
   const create = () => {
     player = new SyncPlayer({ video, roomId: 'room', onStatus() {}, onState() {}, onTracks() {},
       onActivation: on => activations.push(on) });
@@ -61,11 +69,11 @@ function fakeDom(t) {
     return { player, sent };
   };
   t.after(() => {
-    if (player) { player.disposed = true; for (const timer of [player.interval, player.pinger, player.clocker, player.initialPings]) clearInterval(timer);
+    if (player) { player.disposed = true; for (const timer of [player.interval, player.pinger, player.clocker, player.initialPings, player.follower]) clearInterval(timer);
       clearTimeout(player.seekTimer); clearTimeout(player.startTimer); clearTimeout(player.retry); }
     for (const key of globals) saved[key] ? Object.defineProperty(globalThis, key, saved[key]) : delete globalThis[key];
   });
-  return { video, win, sockets, create, activations };
+  return { video, win, sockets, create, hold, activations };
 }
 // A state message through the socket handler, the way the room broadcasts it.
 const deliver = (player, state) => player.ws.onmessage({ data: JSON.stringify({ type: 'state', state, members: [] }) });
@@ -288,6 +296,172 @@ test('an automatic activation that stalls asks for a click instead of loading fo
   assert.equal(player.activating, false);
   assert.equal(player.activationBlocked, true);
   assert.equal(activations.at(-1), false);
+});
+
+// What GET /api/rooms/:id answers, on a server clock far from the page's own.
+const SERVER = 5e6;
+const answer = (state, movie = { id: 'm', generation: 'g', maxSegmentSeconds: 4 }) => ({ movie, serverNow: performance.now() + SERVER,
+  sync: { minBuffer: 8 }, state: { epoch: 1, startsAt: null, duration: 1000, ...state } });
+const playingAt = position => answer({ phase: 'playing', position, startsAt: performance.now() + SERVER });
+// The clock and the timers move together, promises settle between two steps.
+function virtualTime(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  return async ms => { for (const end = now + ms; now < end;) { now += 50; t.mock.timers.tick(50); await Promise.resolve(); await Promise.resolve(); } };
+}
+
+test('a held member opens no socket before it joins, not even when the network returns', async t => {
+  const advance = virtualTime(t);
+  const { video, win, sockets, hold } = fakeDom(t);
+  const { player } = hold();
+  player.preload(answer({ phase: 'paused', position: 30 }));
+  win.fire('online'); await advance(5000);
+  assert.equal(sockets.length, 0);
+  // A paused room has nothing to lose: the member joins at once.
+  const goals = [];
+  player.backend = { setBufferGoal: (...goal) => goals.push(goal) };
+  player.welcome('Alex'); player.join(answer({ phase: 'paused', position: 30 }));
+  assert.equal(sockets.length, 1);
+  // It loads as far as everyone else once the room can start with it, not before: what
+  // comes after the needed segments would slow them down.
+  const sent = [];
+  Object.assign(player.ws, { readyState: 1, send: message => sent.push(JSON.parse(message).type) });
+  player.activated = true; player.ws.onopen();
+  // The room waits for the first three round trips: they leave close together.
+  await advance(150);
+  assert.equal(sent.filter(type => type === 'ping').length, 3);
+  for (let i = 0; i < 3; i++) player.clock.sample(performance.now() - 10, performance.now(), performance.now());
+  let end = 36;
+  video.buffered = { length: 1, start: () => 0, end: () => end }; video.currentTime = 30;
+  deliver(player, { epoch: 1, phase: 'paused', position: 30, startsAt: null, duration: 1000 });
+  await advance(400);
+  assert.deepEqual(goals, []);
+  end = 40; await advance(400);
+  assert.deepEqual(goals, [[8, 25, false]]);
+});
+
+test('a server that does not give its clock is joined at once, as before', async t => {
+  virtualTime(t);
+  const { sockets, hold } = fakeDom(t);
+  const { player, loaded } = hold();
+  player.welcome('Alex'); player.join({ ...playingAt(30), serverNow: undefined });
+  assert.equal(sockets.length, 1);
+  // The film comes with the first state, and so does its position.
+  assert.deepEqual(loaded, []);
+});
+
+test('the film of a held member stays silent until the viewer has given a name', async t => {
+  const { video, hold } = fakeDom(t);
+  const { player } = hold();
+  let plays = 0;
+  video.play = () => { plays++; return Promise.resolve(); };
+  player.preload(answer({ phase: 'paused', position: 0 }));
+  video.fire('canplay');
+  assert.equal(plays, 0);
+  player.welcome('Alex');
+  assert.equal(plays, 1);
+  await new Promise(setImmediate);
+  assert.equal(player.activated, true);
+});
+
+test('a member joins a playing room once it holds the film, without stopping it before', async t => {
+  const advance = virtualTime(t);
+  const { video, sockets, hold } = fakeDom(t);
+  const { player } = hold();
+  const entries = [];
+  player.observe((type, fields) => { if (type === 'entry') entries.push(fields); });
+  let end = 32;
+  video.buffered = { length: 1, start: () => 28, end: () => end };
+  // 40 ms away, the film is loaded from two seconds ahead of the room.
+  player.preload(playingAt(26), 40);
+  assert.equal(player.entryAt, 28);
+  video.currentTime = 28; video.fire('loadeddata');
+  player.welcome('Alex'); player.join(playingAt(26), 40);
+  await advance(3000);
+  assert.equal(sockets.length, 0);
+  // At 29 s, the room asks for 8 s and moves on while the socket opens.
+  end = 37; await advance(100);
+  assert.equal(sockets.length, 0);
+  end = 40; await advance(200);
+  assert.equal(sockets.length, 1);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].phase, 'playing');
+});
+
+test('a link that never catches up joins after five seconds, but not before the room is where the film starts', async t => {
+  const advance = virtualTime(t);
+  const { video, sockets, hold } = fakeDom(t);
+  const { player } = hold();
+  video.buffered = { length: 1, start: () => 27, end: () => 31 };
+  player.preload(playingAt(26), 40); video.currentTime = 28; video.fire('loadeddata');
+  player.welcome('Alex'); player.join(playingAt(26), 40);
+  await advance(4900);
+  assert.equal(sockets.length, 0);
+  await advance(300);
+  assert.equal(sockets.length, 1);
+  // The room went back behind the dialog and the film is aimed again, five seconds ahead:
+  // joined before that point, all of it would be thrown away.
+  const far = hold(), before = sockets.length;
+  far.player.welcome('Alex'); far.player.join(playingAt(26), 280);
+  await advance(3000);
+  video.buffered = { length: 1, start: () => 33, end: () => 36 };
+  far.player.entryAt = video.currentTime = 33;
+  await advance(3000);
+  assert.equal(sockets.length, before);
+  await advance(1000);
+  assert.equal(sockets.length, before + 1);
+});
+
+test('a film changed behind the name dialog is loaded again, the same one is kept', t => {
+  virtualTime(t);
+  const { hold } = fakeDom(t);
+  const { player, loaded } = hold();
+  player.preload(playingAt(10)); player.preload(playingAt(12));
+  assert.deepEqual(loaded, ['m']);
+  player.preload(answer({ phase: 'paused', position: 0 }, { id: 'other', generation: 'g' }));
+  assert.deepEqual(loaded, ['m', 'other']);
+  // A download that failed while nobody was looking gets another try.
+  player.failure = 'Chargement interrompu.';
+  player.preload(answer({ phase: 'paused', position: 0 }, { id: 'other', generation: 'g' }));
+  assert.deepEqual(loaded, ['m', 'other', 'other']);
+});
+
+test('the film follows a room that plays behind the name dialog, inside what is loaded', async t => {
+  const advance = virtualTime(t);
+  const { video, hold } = fakeDom(t);
+  const { player } = hold();
+  let end = 60;
+  video.buffered = { length: 1, start: () => 26, end: () => end };
+  player.preload(playingAt(26), 40); video.currentTime = 28; video.fire('loadeddata');
+  await advance(4500);
+  assert.equal(video.currentTime, 28);
+  await advance(8500);
+  assert.ok(video.currentTime > 35 && video.currentTime <= 39, `${video.currentTime}`);
+  // The room passed the end of the buffer: the segment on its way still serves.
+  end = 38; const kept = video.currentTime;
+  await advance(2000);
+  assert.equal(video.currentTime, kept);
+  // Out of its reach, the film is aimed ahead of the room again.
+  await advance(3000);
+  assert.ok(video.currentTime > 43, `${video.currentTime}`);
+  // A seek back leads there as well.
+  player.preload(answer({ phase: 'paused', position: 5 }));
+  assert.equal(video.currentTime, 5);
+});
+
+test('a room that went back behind the oldest segment kept is aimed at again', t => {
+  virtualTime(t);
+  const { video, hold } = fakeDom(t);
+  const { player } = hold();
+  player.preload(playingAt(26), 40); video.currentTime = 28; video.fire('loadeddata');
+  // The playhead followed the room for a while, and the start of the film was dropped.
+  video.buffered = { length: 1, start: () => 60, end: () => 140 }; video.currentTime = 120;
+  // Still inside what is kept: nothing to load again.
+  player.preload(playingAt(70), 40);
+  assert.equal(video.currentTime, 120);
+  player.preload(playingAt(40), 40);
+  assert.equal(video.currentTime, 42);
 });
 
 test('after a server restart the player stops retrying once the room is gone', async t => {
