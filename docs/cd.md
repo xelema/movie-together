@@ -7,6 +7,9 @@ Docker, les ports et Caddy en `sudo`.
 
 - `.github/workflows/ci.yml` (**Checks**) : tests unitaires, e2e Playwright et
   construction de l'image, sur chaque push de `main` et chaque pull request.
+  Ces jobs tournent en parallèle, et l'e2e compte six jobs, soit deux par
+  navigateur : `watch.spec.js` d'un côté, tous les autres fichiers de l'autre. Le
+  job final `checks` échoue si l'un d'eux a échoué ou a été sauté sans raison.
   Un fork y fait tourner son code sur un runner jetable, jamais sur la VM.
 - `.github/workflows/deploy.yml` (**Deploy**) : déploiement en production dès que
   **Checks** passe sur `main`.

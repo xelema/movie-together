@@ -84,7 +84,7 @@ jobs:
           while IFS= read -r path; do
             [ -n "$path" ] || continue
             case "$path" in
-              e2e/*|test/*|docs/*|*.md|.github/workflows/ci.yml|.github/workflows/deploy.yml) ;;
+              e2e/*|test/*|docs/*|*.md|.github/actions/*|.github/workflows/ci.yml|.github/workflows/deploy.yml) ;;
               *) relevant=true; break ;;
             esac
           done <<< "$files"
