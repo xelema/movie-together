@@ -10,6 +10,7 @@ import { attachWebcam } from './webcam.js';
 import { attachFullscreen } from './fullscreen.js';
 import { attachAudioBoost } from './audio-boost.js';
 import { jsonResult, readJson, responseError } from './http.js';
+import { settle } from './settle.js';
 
 const $ = id => document.getElementById(id);
 const LANGUAGE_OPTIONS = { fr: 'Français', ko: '한국어', vi: 'Tiếng Việt' };
@@ -21,6 +22,16 @@ function updateLanguagePicker() {
   selectOptions($('language'), scopeLanguages().map(code => [code, LANGUAGE_OPTIONS[code] ?? code]));
 }
 const adminPage = location.pathname === '/admin';
+// hls.js pèse près de la moitié d'une première visite et ne sert qu'une fois un
+// film ouvert : il se charge en async et seule l'ouverture d'un film l'attend.
+// S'il échoue avant ce module, sa balise n'émet plus rien. Le load de la page
+// ne part qu'une fois le sort du script connu et couvre donc ce cas.
+const hlsLoaded = window.Hls ? Promise.resolve() : new Promise(resolve => {
+  for (const type of ['load', 'error']) $('hls-engine').addEventListener(type, resolve, { once: true });
+  window.addEventListener('load', resolve, { once: true });
+});
+// Borné : une connexion figée finit sur le message de lecture impossible.
+const hlsEngine = () => settle(hlsLoaded, 30_000);
 let session = {}, movies = [], player = null, activeRoom = null, uploadBusy = false, roomMessage = null, diskInfo = null, telemetry = null, voice = null, webcam = null;
 function disposePlayer() { telemetry?.dispose(); telemetry = null; voice?.dispose(); voice = null; webcam?.dispose(); webcam = null; player?.dispose(); player = null; window.player = null; refreshBandwidth(); }
 const movieCards = new Map(), openPanels = new Set(), closedPanels = new Set();
@@ -816,7 +827,7 @@ async function enterRoom(id, name, context = {}) {
   }
   $('room-code').textContent = context.code ?? '';
   localStorage.setItem('nickname', name); showSettings(false);
-  const roomState = await api(`/api/rooms/${id}`); session = await api('/api/session');
+  const [roomState, fresh] = await Promise.all([api(`/api/rooms/${id}`), api('/api/session'), hlsEngine()]); session = fresh;
   roomLanguages = roomState.languages ?? null;
   setScopeLanguages(roomLanguages ?? ['fr', 'ko', 'vi']); translate();
   disposePlayer(); activeRoom = id; roomMessage = null;
@@ -1119,7 +1130,7 @@ $('settings-form').addEventListener('submit', handle(async () => {
 let timing = null, timingBlocks = [], timingRows = [], timingDrag = null, timingScrubbing = false;
 const timingDialog = $('timing-dialog'), timingVideo = $('timing-video');
 async function openTiming(movie, track) {
-  const payload = await api(`/api/movies/${movie.id}/subtitles/${track.id}/cues`);
+  const [payload] = await Promise.all([api(`/api/movies/${movie.id}/subtitles/${track.id}/cues`), hlsEngine()]);
   timing = { movie, track, cues: payload.cues, origin: payload.origin ?? null, duration: payload.duration || 1, selected: -1, active: -1, hls: null, positioned: false };
   $('timing-context').textContent = `${movie.title} · ${track.label} · ${track.language}`;
   timingPlayLabel();
