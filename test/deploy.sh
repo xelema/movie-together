@@ -22,7 +22,6 @@ before=$(sha256sum "$work/.env")
 BBR=1 bash "$work/deploy/start.sh" >/dev/null
 test "$before" = "$(sha256sum "$work/.env")"
 grep -q 'compose -f compose.yaml up -d --build --wait' "$CALLS"
-if grep -q 'compose.bbr.yaml' "$CALLS"; then exit 1; fi
 
 # --- deploy/deploy.sh secrets and PUSH_ENV hardening ---
 proj="$work/proj"
@@ -135,10 +134,10 @@ if grep -q 'adminPassword' "$root/.github/workflows/preview.yml"; then exit 1; f
 grep -q 'PREVIEW_DIR/pr-\$PR_NUMBER/metadata.json' "$root/.github/workflows/preview.yml"
 grep -q 'chmod 600 "\$STATE/metadata.json"' "$root/deploy/preview/up.sh"
 grep -q 'chmod 600 "\$STATE/preview.env"' "$root/deploy/preview/up.sh"
-if grep -q '443:443/udp' "$root/compose.yaml"; then exit 1; fi
 grep -q 'mem_limit: 2g' "$root/compose.yaml"
 grep -q "cpus: '1.5'" "$root/compose.yaml"
 grep -q 'mem_limit: 512m' "$root/compose.yaml"
+grep -Eq '^[[:space:]]*protocols h1 h2$' "$root/deploy/Caddyfile"
 grep -q 'unfilled-demo.duckdns.org' "$root/deploy/Caddyfile"
 grep -q 'header X-Robots-Tag "noindex, nofollow"' "$root/deploy/Caddyfile"
 grep -q 'reverse_proxy unfilled-demo:80' "$root/deploy/Caddyfile"

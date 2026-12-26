@@ -40,7 +40,12 @@ conversion supplémentaire vers l'espace de travail.
    la cible calibrée sur l'écran de référence (75 nits) avec dither. Le pic
    d'entrée est statique, pris sur la source comme mpv `--hdr-compute-peak=no` :
    luminance de mastering, MaxCLL à défaut, sinon le maximum du transfert
-   (10 000 nits en PQ, 1 000 en HLG).
+   (10 000 nits en PQ, 1 000 en HLG). La table de gamut et le bruit du dither
+   sont calculés dans un worker (`color-lut-worker.js`) pendant que le film
+   commence à se charger, et rien n'est dessiné avant leur arrivée. Le fil
+   principal les calcule lui-même si le navigateur refuse le worker, s'il échoue
+   ou s'il se tait 10 s. C'est aussi le cas quand la fenêtre passe d'un écran HDR
+   à un écran SDR en plein film, car un lecteur pas prêt arrêterait la séance.
 5. Le résultat sRGB est affiché dans un canvas. Les commandes Plyr, l'audio et
    l'horloge utilisent toujours la vidéo. Les sous-titres textuels sont placés
    au-dessus du canvas à partir des cues du lecteur.
@@ -228,6 +233,9 @@ Aucune analyse sonore intégrale ni seconde passe.
 Le coût vidéo reste celui d'une lecture et d'une écriture du fichier avec analyse
 des en-têtes. Le temps dépend du débit disque et de la taille ; aucun décodage
 vidéo intégral n'est ajouté. Une conversion audio peut encore prendre du temps.
+Les pistes de sous-titres intégrées sortent de cette même lecture, texte et image,
+donc en garder dix ne relit pas le film dix fois. Elles partagent son origine de
+temps, y compris quand le fichier ne commence pas à zéro.
 Voir [les tests sur appareils](validation.md).
 
 ## Gain de lecture

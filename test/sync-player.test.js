@@ -492,6 +492,35 @@ test('after a server restart the player stops retrying once the room is gone', a
   assert.equal(asked.length, sockets);
 });
 
+test('a dropped socket is retried after 250 ms, then 2, 4, 8 s up to 30 s, and a full séance every 15 s', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { sockets, create } = fakeDom(t);
+  const { player } = create();
+  const saved = globalThis.fetch;
+  t.after(() => { globalThis.fetch = saved; });
+  globalThis.fetch = () => Promise.resolve({ status: 503 });
+  // Closes the current socket and returns how long the player waits before opening the next one.
+  const delay = async code => {
+    const before = sockets.length;
+    player.ws.onclose({ code });
+    // After two failed opens the player asks the server whether the room still exists before it retries.
+    await new Promise(setImmediate);
+    for (let ms = 0; ms <= 40_000; ms += 50) {
+      if (sockets.length > before) return ms;
+      t.mock.timers.tick(50);
+    }
+    return null;
+  };
+  const drops = async count => { const delays = []; while (count--) delays.push(await delay(1006)); return delays; };
+  assert.deepEqual(await drops(7), [250, 2000, 4000, 8000, 16_000, 30_000, 30_000]);
+  // A socket that opens starts the sequence again.
+  player.ws.onopen();
+  assert.deepEqual(await drops(2), [250, 2000]);
+  // A full séance accepts the socket only to say so, and keeps its steady pace.
+  for (let i = 0; i < 2; i++) { player.ws.onopen(); assert.equal(await delay(4001), 15_000); }
+  assert.deepEqual(await drops(2), [250, 2000]);
+});
+
 test('window online reconnects immediately without waiting for exponential backoff', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const { win, sockets, create } = fakeDom(t);
@@ -597,4 +626,22 @@ test('cuechange avoids layout reads, full cue scans and redundant caption update
   assert.ok(laterReads > 0);
   assert.ok(laterCue.line < 84);
   assert.equal(captionUpdates, 1);
+});
+
+test('the film starts loading before the colour renderer, and stops if the renderer cannot start', t => {
+  const { create, video } = fakeDom(t);
+  const { player } = create();
+  // Safari path: the engine is ready as soon as the element has its source.
+  Object.assign(video, { canPlayType: () => 'probably', removeAttribute(name) { delete this[name]; } });
+  globalThis.navigator.vendor = 'Apple Computer, Inc.';
+  let source;
+  globalThis.document.createElement = () => {
+    source ??= video.src;
+    return { style: {}, setAttribute() {}, getContext: () => null };
+  };
+  player.load({ id: 'film', renditions: [{ id: 'original', manifest: 'master.m3u8',
+    color: { version: 1, transfer: 'smpte2084', primaries: 'bt2020', matrix: 'bt2020nc', bitDepth: 10 } }] });
+  assert.equal(source, '/media/film/master.m3u8');
+  assert.match(player.failure, /accélération graphique/);
+  assert.deepEqual([player.colorRenderer, player.backend, video.src], [null, null, undefined]);
 });

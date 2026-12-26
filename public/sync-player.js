@@ -328,10 +328,15 @@ export class SyncPlayer {
       const full = event.code === 4001;
       this.onStatus(event.code === 1000 || event.code === 1008 ? 'Room fermée ou session expirée.'
         : full ? 'Séance complète. Nouvelle tentative automatique.' : 'Connexion perdue. Séance en pause, reconnexion…');
-      // Back off reconnects so a down server is not hammered every two seconds. A full séance retries
-      // at a steady pace instead, so a freed seat is taken without a reload.
+      // Most drops are blips: the first retry comes almost at once, then 2, 4, 8 s and so on so a down
+      // server is not hammered. A full séance retries at a steady pace instead, so a freed seat is taken
+      // without a reload.
       if (this.disposed || [1000, 1008].includes(event.code)) return;
-      const retry = () => { this.retry = setTimeout(() => this.connect(), full ? 15_000 : Math.min(2000 * 2 ** this.retries++, 30_000)); };
+      const retry = () => {
+        const delay = full ? 15_000 : this.retries ? Math.min(1000 * 2 ** this.retries, 30_000) : 250;
+        if (!full) this.retries++;
+        this.retry = setTimeout(() => this.connect(), delay);
+      };
       // A restart forgets sessions and rooms: the refused upgrade reads as a plain drop,
       // so after two failed opens the room itself says whether a retry can ever succeed.
       this.failedOpens = opened || full ? 0 : (this.failedOpens ?? 0) + 1;
@@ -483,8 +488,6 @@ export class SyncPlayer {
       this.failPlayback('Ce film utilise un codec vidéo que cet appareil ne peut pas lire.');
       return;
     }
-    this.hdrPipeline = undefined; this.probing = false; this.updateColorPath();
-    if (this.failure) return;
     const url = `/media/${movie.id}/${this.rendition.manifest}`;
     const timelineOffset = this.rendition.timelineOffset ?? 0;
     const start = this.entryAt = this.held ? this.entryPoint() : this.target();
@@ -498,6 +501,12 @@ export class SyncPlayer {
         onEvent: (type, fields) => this.emit(type, fields) });
     if (!this.backend) { this.failPlayback('Ce navigateur ne permet pas la lecture HLS.'); return; }
     this.offset = this.backend.timelineOffset;
+    // After the engine: the first film requests are in flight while the renderer sets up.
+    this.hdrPipeline = undefined; this.probing = false; this.updateColorPath();
+    if (this.failure) {
+      this.backend.destroy(); this.backend = null;
+      this.video.removeAttribute('src'); this.video.load();
+    }
   }
   // On an HDR screen the native video already presents PQ/HLG correctly (the
   // passthrough equivalent of mpv, at zero GPU cost), so the tone-map shader

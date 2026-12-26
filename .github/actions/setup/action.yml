@@ -1,0 +1,45 @@
+name: Preparer les tests
+description: Node, les dependances npm et le FFmpeg epingle, plus un navigateur pour les jobs e2e
+inputs:
+  browser:
+    description: Navigateur Playwright a installer, vide pour les tests unitaires
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+    - name: Install browser system packages
+      if: inputs.browser != ''
+      shell: bash
+      # The apt ffmpeg ships the codec libraries browsers dlopen for playback. The pinned
+      # static build below shadows it on PATH and is what the application and tests exercise.
+      run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb libgl1-mesa-dri libegl-mesa0 libglx-mesa0 pulseaudio
+    - name: Install ffmpeg
+      shell: bash
+      run: |
+        # Same pinned build as the Dockerfile, picked per runner architecture.
+        # Use a monthly BtbN snapshot (end-of-month tags are retained permanently, daily tags expire after 14 days).
+        case "$(uname -m)" in
+          x86_64)  asset=ffmpeg-n8.1.2-50-g1a748fe2cd-linux64-gpl-8.1;    sha=c733b4b2951e5957e15505f788b2c65a7a41b6da4b289e295852cc38079b4d2b ;;
+          aarch64) asset=ffmpeg-n8.1.2-50-g1a748fe2cd-linuxarm64-gpl-8.1; sha=ae5da4f51b9052390f414005f8ab26c1eed1268f327cce7cb79aa076b29bd66e ;;
+          *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+        esac
+        cd "$RUNNER_TEMP"
+        curl -fsSL "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/$asset.tar.xz" -o ffmpeg.tar.xz
+        echo "$sha  ffmpeg.tar.xz" | sha256sum -c -
+        tar -xJf ffmpeg.tar.xz
+        sudo install -m 755 "$asset/bin/ffmpeg" "$asset/bin/ffprobe" /usr/local/bin/
+    - run: npm ci
+      shell: bash
+      env:
+        # Otherwise the onnxruntime-node postinstall downloads 236 MB of CUDA libraries that nothing loads.
+        ONNXRUNTIME_NODE_INSTALL: skip
+    - name: Install browser
+      if: inputs.browser != ''
+      shell: bash
+      env:
+        BROWSER: ${{ inputs.browser }}
+      run: npx playwright install --with-deps "$BROWSER"

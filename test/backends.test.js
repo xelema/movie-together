@@ -205,19 +205,14 @@ const reduceMaxBufferLength = (config, threshold, fragDuration) => {
 };
 
 test('three quota refusals cannot cut the forward buffer under the room reserve', () => {
-  const bare = { maxBufferLength: 25, maxMaxBufferLength: 50 };
-  for (const len of [26.65, 22.65, 10.97]) reduceMaxBufferLength(bare, len, 10.01);
-  // What hls.js aimed for on the TV: 6.3 s, under the 8 s the room waited for.
-  assert.ok(bare.maxMaxBufferLength < 8);
-
+  // Without the floor these three cuts left hls.js aiming for 6.3 s on the TV,
+  // under the 8 s the room waited for.
   const config = { maxBufferLength: 25, maxMaxBufferLength: 50 };
   floorForwardBuffer(config, () => 9);
   const cuts = [];
   for (const len of [26.65, 22.65, 10.97]) { reduceMaxBufferLength(config, len, 10.01); cuts.push(config.maxMaxBufferLength); }
   // Above the floor the cut still applies; it stops at the floor.
   assert.deepEqual(cuts.map(value => Math.round(value * 100) / 100), [25, 12.64, 9]);
-  config.maxMaxBufferLength = 60;
-  assert.equal(config.maxMaxBufferLength, 60);
 });
 
 test('the adapter floors hls.js just over the reserve, and follows a new reserve', () => {

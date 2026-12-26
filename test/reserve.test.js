@@ -148,7 +148,8 @@ class StockLoader {
   constructor() { this.stats = { aborted: false, loaded: 0, total: 0, loading: { start: 0, first: 0, end: 0 } }; this.calls = []; }
   load(context, config, callbacks) { this.calls.push({ context, callbacks }); }
   abort() { this.aborted = true; }
-  destroy() { this.destroyed = true; }
+  // hls.js drops the stats of a destroyed loader.
+  destroy() { this.destroyed = true; this.stats = null; }
 }
 
 test('the loader serves reserved fragments with their real download timing', async () => {
@@ -230,6 +231,25 @@ test('loader abort and destroy cancel pending fetch and timeout, and reuse reset
   assert.equal(destroyed.calls.length, 0);
   assert.equal(successes, 1);
 });
+
+// The download settles first and hls.js destroys the loader before the callbacks
+// run. An error thrown there is an unhandled rejection, which fails the test.
+for (const [ending, settle] of [['arrives', download => download.resolve()], ['fails', download => download.reject(new Error('HTTP 500'))]]) {
+  test(`a loader destroyed as its pending fragment ${ending} stays silent`, async () => {
+    const { reserve, lists, pending } = setup();
+    const Loader = reserveLoader(StockLoader, reserve);
+    reserve.take(lists.main[0]); reserve.refill();
+    const loader = new Loader(), called = [];
+    const callbacks = Object.fromEntries(['onSuccess', 'onError', 'onTimeout', 'onAbort'].map(name => [name, () => called.push(name)]));
+    loader.load({ frag: lists.main[1], url: 'main0_1', rangeStart: 0, rangeEnd: 0 }, {}, callbacks);
+    settle(pending.get('main0_1'));
+    loader.destroy();
+    await tick();
+    assert.equal(loader.stats, null);
+    assert.deepEqual(called, []);
+    assert.equal(loader.calls.length, 0);
+  });
+}
 
 test('a pending fragment that outlasts hls.js load timeout goes back to the network', async () => {
   const { reserve, lists } = setup({ parallel: 1 });

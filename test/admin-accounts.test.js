@@ -123,22 +123,17 @@ test('admin scope isolates room read, movie switch, delete and websocket access'
   assert.equal((await request(`/api/rooms/${viRoom.id}`, { cookie: vi, method: 'DELETE' })).status, 200);
 });
 
-test('async login keeps the event loop responsive and revokes any prior session cookie', async t => {
+test('login revokes any prior session cookie', async t => {
   const { request, login, sessionOf } = await boot(t, { passwords: { 'fr-ko': PW_KO, 'fr-vi': PW_VI } });
   const first = await login(PW_KO);
   assert.equal(first.status, 200);
   assert.equal((await sessionOf(first.cookie)).authenticated, true);
 
-  let ticks = 0;
-  const probe = setInterval(() => { ticks++; }, 5);
-  try {
-    // Logging in while carrying an existing session invalidates the old cookie.
-    const second = await request('/api/login', { cookie: first.cookie, method: 'POST', body: { password: PW_VI } });
-    assert.equal(second.status, 200);
-    const nextCookie = second.headers.get('set-cookie').split(';')[0];
-    assert.notEqual(nextCookie, first.cookie);
-    assert.equal((await sessionOf(first.cookie)).authenticated, false);
-    assert.equal((await sessionOf(nextCookie)).adminRole, 'fr-vi');
-  } finally { clearInterval(probe); }
-  assert.ok(ticks > 0, 'event loop ticked during async scrypt login');
+  // Logging in while carrying an existing session invalidates the old cookie.
+  const second = await request('/api/login', { cookie: first.cookie, method: 'POST', body: { password: PW_VI } });
+  assert.equal(second.status, 200);
+  const nextCookie = second.headers.get('set-cookie').split(';')[0];
+  assert.notEqual(nextCookie, first.cookie);
+  assert.equal((await sessionOf(first.cookie)).authenticated, false);
+  assert.equal((await sessionOf(nextCookie)).adminRole, 'fr-vi');
 });

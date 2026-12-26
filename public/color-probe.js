@@ -113,7 +113,7 @@ async function runClip(clip) {
   let failure, renderer;
   try {
     renderer = new ColorRenderer(video, RENDITION[clip.name], message => { failure = message; });
-    renderer.draw();
+    await renderer.prepared; renderer.draw();
     const rendered = renderer.failed ? null : sample(renderer.gl, clip);
     line(`ColorRenderer: ready=${!!renderer.ready}${failure ? ` échec=${failure}` : ''}`);
     if (rendered) line(`  shader mesuré=${JSON.stringify(rendered)}`);

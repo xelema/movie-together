@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, readdir, readFile, writeFile, utimes, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, readdir, readFile, writeFile, utimes } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createJournal } from '../src/telemetry.js';
@@ -24,7 +24,7 @@ test('les écritures sont tamponnées puis vidées en NDJSON par fichier', async
   journal.write('seance-a', [{ type: 'tick', pos: 3 }]);
   await journal.flush();
   assert.equal((await lines(path.join(dir(root), 'seance-a.ndjson'))).at(-1).pos, 3);
-  assert.deepEqual(await journal.stats(), { files: 2, bytes: (await lines(path.join(dir(root), 'seance-a.ndjson'))).length * 0 + (await readFile(path.join(dir(root), 'seance-a.ndjson'))).length + (await readFile(path.join(dir(root), 'seance-b.ndjson'))).length });
+  assert.deepEqual(await journal.stats(), { files: 2, bytes: (await readFile(path.join(dir(root), 'seance-a.ndjson'))).length + (await readFile(path.join(dir(root), 'seance-b.ndjson'))).length });
 });
 
 test('un fichier qui atteint le plafond est renommé et repart à neuf', async t => {
@@ -104,9 +104,11 @@ test('au-delà du plafond mémoire les plus vieilles lignes tombent et sont comp
 });
 
 test('write() ne rejette jamais, même quand le dossier est inaccessible', async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'journal-'));
-  await chmod(root, 0o500);
-  t.after(async () => { await chmod(root, 0o700); await rm(root, { recursive: true, force: true }); });
+  const base = await mkdtemp(path.join(os.tmpdir(), 'journal-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  // Un fichier à la place du dossier fait échouer l'écriture partout, alors que chmod est sans effet sous Windows.
+  const root = path.join(base, 'fichier');
+  await writeFile(root, '');
   const warnings = [];
   const warn = console.warn;
   console.warn = (...args) => warnings.push(args.join(' '));

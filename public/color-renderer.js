@@ -463,17 +463,6 @@ function gamutLut({ srcRgb2lms, srcLms2rgb, dstRgb2lms, dstLms2rgb }, minLuma, m
   return lut;
 }
 
-const gamutLutCache = new Map();
-function cachedGamutLut(primaries, matrices, minLuma, maxLuma) {
-  const key = `${primaries}|${minLuma}|${maxLuma}`;
-  let entry = gamutLutCache.get(key);
-  if (!entry) {
-    entry = { f32: gamutLut(matrices, minLuma, maxLuma), f16: null };
-    gamutLutCache.set(key, entry);
-  }
-  return entry;
-}
-
 const blueNoiseCache = new Map();
 // pl_generate_blue_noise (void-and-cluster), 64x64, biais dans [0, 1).
 function blueNoise(size) {
@@ -519,6 +508,48 @@ function blueNoise(size) {
 // contraste infere 1000:1 donne un noir a 0.075 nit.
 const TARGET_NITS = 75, TARGET_CONTRAST = 1000;
 const TARGET_BLACK = TARGET_NITS / TARGET_CONTRAST;
+const GAMUT_MIN = nitsToPq(TARGET_BLACK), GAMUT_MAX = nitsToPq(TARGET_NITS);
+
+// Une entrée par primaires source : la cible, elle, ne change pas.
+const gamutLutCache = new Map();
+const gamutMatrices = ({ rgb2lms, lms2rgb, dstRgb2lms, dstLms2rgb }) =>
+  ({ srcRgb2lms: rgb2lms, srcLms2rgb: lms2rgb, dstRgb2lms, dstLms2rgb });
+function cachedGamutLut(parameters) {
+  let entry = gamutLutCache.get(parameters.primaries);
+  if (!entry) {
+    entry = { f32: gamutLut(gamutMatrices(parameters), GAMUT_MIN, GAMUT_MAX), f16: null };
+    gamutLutCache.set(parameters.primaries, entry);
+  }
+  return entry;
+}
+
+// Calculées sur le fil principal, les tables bloquaient la page 150 à 220 ms sur un PC et
+// environ une seconde sur un processeur six fois plus lent, pile quand le film doit se charger.
+// Rend null quand elles sont déjà là ou que le navigateur refuse le worker : uploadTables()
+// les calcule alors sur place. Même issue si le worker échoue ou ne répond jamais, sans quoi
+// le rendu ne serait jamais prêt et retiendrait toute la séance.
+const TABLES_TIMEOUT_MS = 10_000;
+const pendingTables = new Map();
+function prepareTables(parameters) {
+  const { primaries } = parameters;
+  if (parameters.sameGamut || gamutLutCache.has(primaries)) return null;
+  if (pendingTables.has(primaries)) return pendingTables.get(primaries);
+  let worker;
+  try { worker = new Worker(new URL('./color-lut-worker.js', import.meta.url), { type: 'module' }); }
+  catch { return null; }
+  const pending = new Promise(resolve => {
+    const done = () => { clearTimeout(timer); worker.terminate(); pendingTables.delete(primaries); resolve(); };
+    const timer = setTimeout(done, TABLES_TIMEOUT_MS);
+    worker.onmessage = ({ data }) => {
+      gamutLutCache.set(primaries, { f32: data.gamut, f16: null }); blueNoiseCache.set(64, data.noise); done();
+    };
+    worker.onerror = done;
+    worker.postMessage({ matrices: gamutMatrices(parameters), min: GAMUT_MIN, max: GAMUT_MAX });
+  });
+  pendingTables.set(primaries, pending);
+  return pending;
+}
+
 // Briques pures du pipeline, réutilisées par le modèle de référence de
 // scripts/check-colors.js (le décodage y reste remodélisé indépendamment).
 export const pipeline = { splineLut, gamutLut, blueNoise, float32ToFloat16, rgb2ipt, ipt2rgb, iptRgb2lms, invert3, nitsToPq, PRIMARIES, TARGET_NITS, TARGET_BLACK };
@@ -605,7 +636,19 @@ export class ColorRenderer {
     if (!gl || !gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT).precision) throw new Error('Le rendu des couleurs nécessite l’accélération graphique.');
     this.gl = gl;
     try {
+      const { transfer } = this.parameters;
+      // Une image est déjà là quand la fenêtre passe d'un écran HDR à un écran SDR en plein film :
+      // les tables se calculent sur place, car attendre le worker figerait toute la séance.
+      const tables = (transfer === 1 || transfer === 2) && video.readyState < 2 ? prepareTables(this.parameters) : null;
+      this.pending = Boolean(tables);
       this.initGL();
+      // Les scripts de mesure attendent cette promesse avant de lire une image.
+      this.prepared = tables?.then(() => {
+        this.pending = false;
+        // Contexte perdu entre-temps : initGL() enverra les tables à sa restauration.
+        if (this.disposed || this.contextLost) return;
+        this.uploadTables(); this.draw();
+      });
       video.parentElement.append(this.canvas, this.captions);
       this.showNative(false);
       this.listen(this.canvas, 'webglcontextlost', event => {
@@ -692,16 +735,6 @@ export class ColorRenderer {
         if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
         return program;
       };
-      const texture = (unit, filter = gl.NEAREST, target = gl.TEXTURE_2D) => {
-        const tex = gl.createTexture();
-        gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(target, tex);
-        gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, filter);
-        gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, filter);
-        gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        if (target === gl.TEXTURE_3D) gl.texParameteri(target, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-        return tex;
-      };
       const hdr = parameters.transfer === 1 || parameters.transfer === 2;
       this.programs = { copy: build(copyFragment) };
       if (hdr) Object.assign(this.programs, { feature: build(featureFragment), main: build(mainFragment) });
@@ -714,7 +747,7 @@ export class ColorRenderer {
         gl.enableVertexAttribArray(attribute); gl.vertexAttribPointer(attribute, 2, gl.FLOAT, false, 0, 0);
         this.u[name] = new Proxy({}, { get: (cache, key) => cache[key] ??= gl.getUniformLocation(program, key) });
       }
-      this.texture = texture(0, gl.LINEAR);
+      this.texture = this.createTexture(0, gl.LINEAR);
       if (hdr) {
         // Pic statique tire des metadonnees de la source (MaxCLL, mastering,
         // 1000 nits sinon), comme mpv --hdr-compute-peak=no : la LUT de ton est
@@ -731,25 +764,12 @@ export class ColorRenderer {
         const floatLinear = !!gl.getExtension('OES_texture_float_linear');
         this.floatLinear = floatLinear;
         const toneData = splineLut(inMin, inMax, 0, outMin, outMax);
-        this.toneTex = texture(1, gl.LINEAR);
+        this.toneTex = this.createTexture(1, gl.LINEAR);
         if (floatLinear) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 256, 1, 0, gl.RED, gl.FLOAT, toneData);
         else gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, 256, 1, 0, gl.RED, gl.HALF_FLOAT, float32ToFloat16(toneData));
-        this.featureTex = texture(2, gl.LINEAR);
-        this.featureLowTex = texture(3, gl.LINEAR);
-        if (!parameters.sameGamut) {
-          const min = this.gamutMin = nitsToPq(TARGET_BLACK);
-          const max = nitsToPq(TARGET_NITS);
-          this.gamutInvRange = 1 / (max - min);
-          const entry = cachedGamutLut(parameters.primaries, {
-            srcRgb2lms: parameters.rgb2lms, srcLms2rgb: parameters.lms2rgb,
-            dstRgb2lms: parameters.dstRgb2lms, dstLms2rgb: parameters.dstLms2rgb,
-          }, min, max);
-          this.gamutTex = texture(4, gl.LINEAR, gl.TEXTURE_3D);
-          if (floatLinear) gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA32F, 48, 32, 256, 0, gl.RGBA, gl.FLOAT, entry.f32);
-          else gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, 48, 32, 256, 0, gl.RGBA, gl.HALF_FLOAT, entry.f16 ??= float32ToFloat16(entry.f32));
-        }
-        this.ditherTex = texture(5);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 64, 64, 0, gl.RED, gl.UNSIGNED_BYTE, blueNoise(64));
+        this.featureTex = this.createTexture(2, gl.LINEAR);
+        this.featureLowTex = this.createTexture(3, gl.LINEAR);
+        if (!this.pending) this.uploadTables();
         this.featureFbo = gl.createFramebuffer(); this.featureLowFbo = gl.createFramebuffer();
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         // EXT_color_buffer_float est quasi universel en WebGL2 : sans lui le
@@ -768,9 +788,9 @@ export class ColorRenderer {
         gl.uniform1i(u.main.featureMap, 3);
         gl.uniform1i(u.main.gamutLut, 4);
         gl.uniform1i(u.main.ditherLut, 5);
-        gl.uniform1f(u.main.gamutMin, this.gamutMin ?? 0);
-        gl.uniform1f(u.main.gamutInvRange, this.gamutInvRange ?? 1);
-        gl.uniform1f(u.main.gamutOn, this.gamutTex ? 1 : 0);
+        gl.uniform1f(u.main.gamutMin, GAMUT_MIN);
+        gl.uniform1f(u.main.gamutInvRange, 1 / (GAMUT_MAX - GAMUT_MIN));
+        gl.uniform1f(u.main.gamutOn, parameters.sameGamut ? 0 : 1);
         // delinearize の黒点スケール: csp_min/csp_max は黒と白を 1/203 nit で表した値
         gl.uniform1f(u.main.dstScale, 203 / (TARGET_NITS - TARGET_BLACK));
         gl.uniform1f(u.main.dstOffset, -TARGET_BLACK / (TARGET_NITS - TARGET_BLACK));
@@ -779,6 +799,27 @@ export class ColorRenderer {
       gl.disable(gl.DITHER);
       if ('drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'srgb';
     } finally { for (const shader of shaders) gl.deleteShader(shader); }
+  }
+  createTexture(unit, filter = this.gl.NEAREST, target = this.gl.TEXTURE_2D) {
+    const { gl } = this, tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(target, tex);
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (target === gl.TEXTURE_3D) gl.texParameteri(target, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+  uploadTables() {
+    const { gl, parameters } = this;
+    if (!parameters.sameGamut) {
+      const entry = cachedGamutLut(parameters);
+      this.gamutTex = this.createTexture(4, gl.LINEAR, gl.TEXTURE_3D);
+      if (this.floatLinear) gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA32F, 48, 32, 256, 0, gl.RGBA, gl.FLOAT, entry.f32);
+      else gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, 48, 32, 256, 0, gl.RGBA, gl.HALF_FLOAT, entry.f16 ??= float32ToFloat16(entry.f32));
+    }
+    this.ditherTex = this.createTexture(5);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 64, 64, 0, gl.RED, gl.UNSIGNED_BYTE, blueNoise(64));
   }
   // Même couverte par le canvas opaque, la vidéo HDR native était recomposée par
   // Chrome au passage en plein écran, et l'image gelait 2 s le temps qu'il compile
@@ -910,7 +951,7 @@ export class ColorRenderer {
   }
   draw(force = true) {
     const { video, gl, canvas } = this;
-    if (this.disposed || this.failed || this.contextLost || document.hidden || video.readyState < 2 || !video.videoWidth || video.seeking) return;
+    if (this.disposed || this.failed || this.contextLost || this.pending || document.hidden || video.readyState < 2 || !video.videoWidth || video.seeking) return;
     try {
       // Match physical display pixels, including letterboxing, without upscaling the source.
       const ratio = window.devicePixelRatio || 1;

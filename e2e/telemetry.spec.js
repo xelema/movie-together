@@ -11,8 +11,9 @@ test.setTimeout(180_000);
 const TELEMETRY_ROOT = path.resolve('data/e2e');
 
 // Le journal d'une séance vit sous data/e2e/<instance>/telemetry/ : l'instance
-// est tirée au sort par e2e/server.js, donc le ou les fichiers sont retrouvés
-// par leur date de modification, jamais par un chemin supposé.
+// dépend du port choisi par e2e/server.js, et d'anciens runs peuvent en avoir
+// laissé d'autres. Les fichiers sont donc retrouvés par leur date de
+// modification, jamais par un chemin supposé.
 async function journals(since) {
   const found = [];
   let instances = [];
@@ -266,8 +267,10 @@ test('une séance ordinaire écrit son journal client et serveur sur le disque',
   await expect.poll(() => page.evaluate(() => window.player?.memberId ?? null), { timeout: 20_000 }).toBeTruthy();
   const silent = await page.evaluate(() => window.player?.memberId ?? null);
   expect(silent, 'membre du participant en dérogation').toBeTruthy();
-  // Deux cadences d'envoi s'écoulent : aucune ne doit rien produire.
-  await page.waitForTimeout(12_000);
+  // Quitter la page fait partir tout de suite la file d'un client actif, et le
+  // serveur vide son journal chaque seconde : rien ne doit sortir ici.
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await page.waitForTimeout(2500);
   expect(derogation, `lots envoyés malgré la dérogation : ${derogation.join(', ')}`).toEqual([]);
   const afterwards = await journals(since);
   expect(afterwards.some(entry => entry.file.includes(silent)), 'journal client malgré la dérogation').toBe(false);

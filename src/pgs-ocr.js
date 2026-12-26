@@ -395,17 +395,20 @@ export async function runOcrSubtitleTrack(source, ordinal, { temporaryDirectory,
     const sets = parseDisplaySets(await readFile(supPath));
     // One coverage image at a time: built, recognised, dropped. Rendering them all
     // first would hold every bitmap of the film in memory at once.
-    const painted = sets.filter(set => set.items.some(item => item.object));
+    const painted = new Set(sets.filter(set => set.items.some(item => item.object)));
     const loaded = await loadSessions();
     const recognised = [];
     let done = 0, images = 0;
-    for (const set of painted) {
+    for (const set of sets) {
+      // An empty screen has nothing to read, but it ends the caption it clears.
+      if (!set.items.length) recognised.push({ time: set.pts / 90000, text: '' });
+      if (!painted.has(set)) continue;
       const image = coverage(set);
       if (image) {
         images++;
         recognised.push({ time: set.pts / 90000, text: await recogniseImage(loaded, image) });
       }
-      onProgress?.(++done, painted.length);
+      onProgress?.(++done, painted.size);
     }
     return { cues: cuesFromDisplaySets(recognised, duration), displaySets: sets.length, images };
   } finally {

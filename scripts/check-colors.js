@@ -212,7 +212,7 @@ try {
             hls.loadSource(`/${name}/${rendition.manifest}`); hls.attachMedia(video);
             await Promise.race([video.play(), new Promise((_, reject) => setTimeout(() =>
               reject(Error(fatal || video.error?.message || `Decoder timeout (readyState ${video.readyState}, support ${MediaSource.isTypeSupported(`video/mp4; codecs="${rendition.codecs}"`)})`)), 15000))]);
-            video.pause(); await new Promise(resolve => setTimeout(resolve, 100)); renderer.draw();
+            video.pause(); await new Promise(resolve => setTimeout(resolve, 100)); await renderer.prepared; renderer.draw();
             if (failure) throw Error(failure);
             const { gl, canvas } = renderer, pixels = new Uint8Array(canvas.width * canvas.height * 4);
             gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
