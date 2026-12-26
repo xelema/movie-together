@@ -150,11 +150,12 @@ entière reste sans journal.
 - `entry` : inscription dans la séance, juste avant l'ouverture du WebSocket,
   `{phase, ms, ahead}`. `ms` compte depuis la validation du pseudo, `ahead` est
   l'avance chargée sur la salle, en secondes de film.
-- `session-end` — sortie ou démontage : `{reason, ms}` (durée depuis `session-start`).
+- `session-end` : sortie ou démontage, `{reason, ms}` (durée depuis `session-start`).
 
 ### Battement et état local
 
-- `tick` — toutes les secondes. Champs :
+- `tick` : toutes les secondes, sauf au-delà de deux minutes passées derrière la boîte
+  du pseudo. Champs :
   - lecture : `pos`, `target`, `ahead`, `drift`, `phase`, `epoch`, `wantsPlay`,
     `rs`, `ns`, `paused`, `rate`, `seeking`, `dur`, `vw`, `vh`.
   - tampon : `ranges` (éléments, `video.buffered`), `se` (`video.seekable`),

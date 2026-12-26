@@ -102,8 +102,9 @@ function clientReport(file, events) {
   const playing = ticks.filter(tick => tick.phase === 'playing');
   const ahead = playing.map(tick => tick.ahead);
   const drift = playing.map(tick => Math.abs(tick.pos - tick.target));
-  const rtts = ticks.map(tick => tick.rtt);
-  const offsets = ticks.map(tick => tick.off);
+  // Derrière la boîte du pseudo, l'horloge n'a encore aucune mesure.
+  const rtts = sorted(ticks.map(tick => tick.rtt));
+  const offsets = sorted(ticks.map(tick => tick.off));
   console.log(`lecture : ${playing.length}/${ticks.length} ticks en 'playing' · buffer devant min ${fmt(Math.min(...ahead))} s / médian ${fmt(median(ahead))} s / max ${fmt(Math.max(...ahead))} s`);
   console.log(`dérive : médiane ${fmt(median(drift))} s · p95 ${fmt(p95(drift))} s · max ${fmt(Math.max(...drift))} s`);
   console.log(`horloge : rtt min ${fmt(Math.min(...rtts))} / médian ${fmt(median(rtts))} / max ${fmt(Math.max(...rtts))} ms · décalage médian ${fmt(median(offsets))} ms · étalement ${fmt(Math.max(...offsets) - Math.min(...offsets))} ms`);
