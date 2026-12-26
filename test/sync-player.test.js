@@ -178,6 +178,29 @@ test('a report due while a seek settles does not cost the room its seek', t => {
   assert.equal(sent.filter(message => message.type === 'report').length, 1);
 });
 
+test('a start interrupted by our own pause keeps the activation', async t => {
+  const { video, create } = fakeDom(t);
+  const { player } = create();
+  let rejectPending = null;
+  video.play = function () { this.paused = false; return new Promise((resolve, reject) => { rejectPending = reject; }); };
+  video.pause = function () {
+    this.paused = true;
+    rejectPending?.(Object.assign(new Error('The play() request was interrupted by a call to pause()'), { name: 'AbortError' }));
+    rejectPending = null;
+  };
+  player.activated = true; player.autoActivationTried = true; player.movie = { id: 'm' };
+  const startsAt = player.serverTime() - 1;
+  player.state = { epoch: 4, phase: 'playing', position: 10, startsAt, duration: 100 };
+  player.scheduled = startsAt;
+  const started = player.begin();
+  // Another member stalls at the start: the room freezes and reconcile pauses.
+  player.state = { epoch: 5, phase: 'buffering', position: 10, startsAt: null, duration: 100 };
+  player.pauseLocal();
+  await started;
+  assert.equal(player.activated, true);
+  assert.ok(!player.activationBlocked);
+});
+
 for (const late of [200, 1000]) test(`a start announced ${late} ms too late begins at once and is acknowledged`, t => {
   const { video, create } = fakeDom(t);
   const { player, sent } = create();
@@ -229,29 +252,6 @@ test('a waiting room hears at once that a member has all it needs, and only once
   player.state = { ...player.state, epoch: 5, phase: 'playing', startsAt: player.serverTime() + 1000 };
   video.fire('seeked');
   assert.equal(reports().length, before + 1);
-});
-
-test('a start interrupted by our own pause keeps the activation', async t => {
-  const { video, create } = fakeDom(t);
-  const { player } = create();
-  let rejectPending = null;
-  video.play = function () { this.paused = false; return new Promise((resolve, reject) => { rejectPending = reject; }); };
-  video.pause = function () {
-    this.paused = true;
-    rejectPending?.(Object.assign(new Error('The play() request was interrupted by a call to pause()'), { name: 'AbortError' }));
-    rejectPending = null;
-  };
-  player.activated = true; player.autoActivationTried = true; player.movie = { id: 'm' };
-  const startsAt = player.serverTime() - 1;
-  player.state = { epoch: 4, phase: 'playing', position: 10, startsAt, duration: 100 };
-  player.scheduled = startsAt;
-  const started = player.begin();
-  // Another member stalls at the start: the room freezes and reconcile pauses.
-  player.state = { epoch: 5, phase: 'buffering', position: 10, startsAt: null, duration: 100 };
-  player.pauseLocal();
-  await started;
-  assert.equal(player.activated, true);
-  assert.ok(!player.activationBlocked);
 });
 
 test('a refused start still asks for a gesture', async t => {
