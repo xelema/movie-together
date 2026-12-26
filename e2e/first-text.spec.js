@@ -44,7 +44,10 @@ test('a room still opens when hls.js failed before the app started', async ({ pa
   });
   await page.route(HLS, route => route.abort());
   const failed = page.waitForEvent('console', message => message.text() === 'hls.js failed');
-  await page.route(/\/app\.js$/, async route => { await failed; await route.continue(); });
+  // Borné : sur cette page, WebKit n'annonce la fin de hls.js qu'une fois app.js exécuté.
+  await page.route(/\/app\.js$/, async route => {
+    await Promise.race([failed, new Promise(resolve => setTimeout(resolve, 2_000))]); await route.continue();
+  });
   await stubRoom(page); await visit(page); await enter(page);
   await expect(page.locator('#watch')).toBeVisible();
   await expect(page.locator('#buffering-label')).toHaveText('Ce navigateur ne peut pas lire ce film.');
@@ -69,4 +72,23 @@ test('entering a room asks for the room and the session together', async ({ page
   await page.route(`**/api/rooms/${ROOM}`, async route => { await session; await route.fallback(); });
   await enter(page);
   await expect(page.locator('#watch')).toBeVisible();
+});
+
+test('the subtitle timing editor waits for hls.js too', async ({ page }) => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route(HLS, async route => { await held; await route.continue(); });
+  const track = { id: 's', label: 'Français', language: 'fr', external: true };
+  await page.route('**/api/movies', route => route.fulfill({ json: [{ ...movie, status: 'ready', subtitles: [track] }] }));
+  await page.route('**/api/movies/m/subtitles/s/cues', route => route.fulfill({ json: { cues: [{ start: 1, end: 2, text: 'Bonjour' }], duration: 60 } }));
+  await page.route('**/media/m/**', route => route.fulfill({ status: 404 }));
+  await page.goto('/admin', { waitUntil: 'commit' });
+  await page.locator('#login-form input').fill('browser-test-password'); await page.locator('#login-form button').click();
+  await page.locator('#movies summary').click();
+  const cues = page.waitForResponse('**/api/movies/m/subtitles/s/cues');
+  await page.getByRole('button', { name: 'Éditer le timing' }).click(); await cues;
+  await page.waitForTimeout(500);
+  await expect(page.locator('#timing-dialog')).toBeHidden();
+  release();
+  await expect(page.locator('#timing-dialog')).toBeVisible();
 });
