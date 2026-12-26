@@ -804,7 +804,10 @@ $('prepare-close').addEventListener('click', () => prepareDialog.close());
 // Le brouillon survit à la fermeture : seul le rendu est vidé.
 prepareDialog.addEventListener('close', () => { $('prepare-body').replaceChildren(); $('prepare-steps').replaceChildren(); prepareId = null; });
 
+// A click made while a room is still being read opens another one: the last one wins.
+let entries = 0;
 async function enterRoom(id, name, context = {}) {
+  const entry = ++entries;
   let named = false;
   disposePlayer();
   if (!name) {
@@ -825,7 +828,8 @@ async function enterRoom(id, name, context = {}) {
   $('room-code').textContent = context.code ?? '';
   localStorage.setItem('nickname', name); showSettings(false);
   // Asked again: the film or the position can have changed behind the dialog.
-  const { roomState, rtt } = await readRoom(id).catch(error => { disposePlayer(); throw error; });
+  const { roomState, rtt } = await readRoom(id).catch(error => { if (entry === entries) disposePlayer(); throw error; });
+  if (entry !== entries) return;
   roomLanguages = roomState.languages ?? null;
   setScopeLanguages(roomLanguages ?? ['fr', 'ko', 'vi']); translate();
   activeRoom = id; roomMessage = null;

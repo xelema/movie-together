@@ -107,6 +107,7 @@ test('the film loads behind the name dialog and cancelling it leaves the séance
     return [window.player, video.networkState, video.buffered.length, document.querySelectorAll('.color-canvas').length]; })).toEqual([null, 0, 0, 0]);
   await expect(page.locator('#join-form')).toBeVisible();
   expect(sockets).toEqual([]);
+  expect(journal).toEqual([]);
   expect(member.members).toHaveLength(1);
   expect(member.phases).toEqual([]);
   // The same viewer changes their mind and gets in.
@@ -156,6 +157,28 @@ test('a film changed behind the name dialog is the one that opens', async ({ bro
   expect(await page.evaluate(() => window.player.movie.id)).toBe(films[1]);
   await expect.poll(() => moving(page), { timeout: 15_000 }).toBe(true);
   expect(await page.evaluate(() => document.querySelector('#video').currentTime)).toBeGreaterThan(19);
+  await context.close();
+});
+
+test('a room opened again while it is being read gets one viewer', async ({ browser }) => {
+  await expect.poll(() => member.state?.duration > 0).toBe(true);
+  const { context, page, sockets } = await arrive(browser);
+  const loading = () => expect.poll(() => page.evaluate(() => window.player?.movie?.id)).toBe(films[0]);
+  await enterCode(page); await loading();
+  let release = () => {}, reads = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(`**/api/rooms/${room.id}`, async route => { if (!reads++) await gate; await route.continue(); });
+  await giveName(page);
+  await expect(page.locator('#name-dialog')).toBeHidden();
+  // The page has not changed yet, so the viewer clicks again.
+  await enterCode(page); await loading();
+  const read = page.waitForResponse(response => response.url().endsWith(`/api/rooms/${room.id}`));
+  release(); await read;
+  await page.waitForTimeout(300);
+  expect(sockets).toEqual([]);
+  await giveName(page);
+  await expect.poll(() => member.members.length, { timeout: 15_000 }).toBe(2);
+  await expect.poll(() => sockets.length).toBe(1);
   await context.close();
 });
 
