@@ -15,7 +15,7 @@ Docker, les ports et Caddy en `sudo`.
   la pull request est introuvable ou si son **Checks** n'est pas vert, il tourne.
   Un fork y fait tourner son code sur un runner jetable, jamais sur la VM.
 - `.github/workflows/deploy.yml` (**Deploy**) : déploiement en production dès que
-  **Checks** passe sur `main`.
+  **Checks** passe sur `main`, sauf si le merge ne change ni l'image ni le conteneur.
 - `.github/workflows/preview.yml` (**Preview**) : URL temporaire par pull request.
 
 ## Déploiement de la production
@@ -30,6 +30,27 @@ main (`workflow_dispatch`, avec un `sha` en option) pour redéployer un commit p
 
 Le commit déployé est `workflow_run.head_sha`, c'est-à-dire **exactement le commit
 testé**, et non la tête de `main` au moment du déploiement.
+
+### Quand le déploiement est sauté
+
+Un merge qui ne touche que des tests, la CI ou des scripts donnerait la même
+application, et recréer le conteneur couperait les séances en cours pour rien. Avant de
+construire quoi que ce soit, le workflow lit le tag de l'image en service
+(`movie-together-app:main-<sha>`), retrouve ce commit et le compare au commit testé sur
+les seuls fichiers qui comptent : `Dockerfile`, `.dockerignore`, `package.json`,
+`package-lock.json`, `src`, `public` et `compose.yaml`. S'ils sont identiques, le
+conteneur reste en place, seul `/healthz` est vérifié et le résumé du job annonce
+« Deploiement saute ».
+
+Au moindre doute, le déploiement a lieu comme d'habitude : conteneur arrêté ou pas
+sain, image posée par `deploy/deploy.sh` ou par un retour en arrière, commit
+introuvable, comparaison en erreur. Un lancement manuel (`workflow_dispatch`) ou la
+relance du dernier run depuis GitHub déploie toujours : c'est ce qu'il faut faire après une
+modification du `.env` de production ou de l'override Compose écrit par `deploy.yml`,
+que cette comparaison ne voit pas.
+
+Un nouveau `COPY` dans le `Dockerfile` doit aussi être ajouté à cette liste de fichiers.
+`test/deploy-skip.test.js` échoue si on l'oublie.
 
 ### Ce qui est déployé
 
@@ -158,7 +179,8 @@ sudo bash deploy/preview/down.sh <numero>                         # supprimer un
 
 ## Limites connues
 
-- La recréation du conteneur `app` coupe les séances en cours.
+- La recréation du conteneur `app` coupe les séances en cours. Un merge qui ne change ni
+  l'image ni `compose.yaml` ne le recrée pas.
 - Le runner self-hosted est unique : **Deploy** et **Preview** s'exécutent en série,
   donc le job de preview d'une PR attend un déploiement en cours. **Checks** ne
   consomme plus ce runner : il tourne en parallèle, sur un runner hébergé.

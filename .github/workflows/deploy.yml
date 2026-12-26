@@ -62,9 +62,40 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.sha || github.event.workflow_run.head_sha || github.sha }}
-          fetch-depth: 1
+          # L'historique complet sert a retrouver le commit en service, a l'etape suivante.
+          fetch-depth: 0
+
+      # Un merge qui ne touche que des tests, la CI ou des scripts donne la meme
+      # application, et la recreer couperait les seances pour rien. On compare avec le
+      # commit en service et pas avec le parent : Checks annule les runs depasses, donc
+      # un deploiement peut couvrir plusieurs merges. L'identifiant de l'image ne peut
+      # pas servir de repere, il change a chaque build.
+      # Au moindre doute on deploie. Un lancement ou une relance a la main deploie toujours.
+      - name: Ce commit change-t-il l'application en service ?
+        id: relevance
+        if: github.event_name == 'workflow_run' && github.run_attempt == '1'
+        run: |
+          set -uo pipefail
+          deploy() { echo "deploiement : $1"; exit 0; }
+          state=$(docker inspect --format '{{.State.Status}} {{.State.Health.Status}} {{.Config.Image}}' movie-together-app-1) \
+            || deploy "conteneur en service illisible"
+          case "$state" in
+            "running healthy $IMAGE:main-"*) short=${state##*:main-} ;;
+            *) deploy "le conteneur en service n'est pas un deploiement sain de main ($state)" ;;
+          esac
+          case "$short" in
+            ''|*[!0-9a-f]*) deploy "tag en service inattendu ($state)" ;;
+          esac
+          running=$(git rev-parse --verify --quiet "$short^{commit}") || deploy "commit $short introuvable"
+          # Tout ce que le Dockerfile copie, plus ce qui definit l'image et le conteneur.
+          git diff --quiet "$running" HEAD -- Dockerfile .dockerignore package.json package-lock.json src public compose.yaml \
+            || deploy "l'image ou le conteneur change depuis $short"
+          echo "image et conteneur inchanges depuis $short : $IMAGE:main-$short reste en service"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE:main-$short" >> "$GITHUB_OUTPUT"
 
       - name: Construire l'image du commit
+        if: steps.relevance.outputs.skip != 'true'
         run: |
           set -euo pipefail
           short=$(git rev-parse --short=7 HEAD)
@@ -74,6 +105,7 @@ jobs:
           echo "image construite : $IMAGE:main-$short a partir de $(git rev-parse HEAD)"
 
       - name: Ecrire l'override Compose epingle sur l'image construite
+        if: steps.relevance.outputs.skip != 'true'
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/compose.deploy.yaml" <<EOF
@@ -89,6 +121,7 @@ jobs:
       # existants au lieu d'en creer d'autres), que le volume de films est celui de la
       # prod, et que le service app ne publie aucun port.
       - name: Verifier la configuration resolue
+        if: steps.relevance.outputs.skip != 'true'
         run: |
           set -euo pipefail
           sudo -n docker compose \
@@ -126,6 +159,7 @@ jobs:
 
       - name: Noter l'image en service
         id: previous
+        if: steps.relevance.outputs.skip != 'true'
         run: |
           set -euo pipefail
           previous=$(docker inspect --format '{{.Image}}' movie-together-app-1 2>/dev/null || true)
@@ -135,6 +169,7 @@ jobs:
       # Bascule du seul service app : le proxy Caddy de prod n'est pas recree, il
       # resout le nouveau conteneur par son nom DNS.
       - name: Basculer le service app
+        if: steps.relevance.outputs.skip != 'true'
         run: |
           set -euo pipefail
           sudo -n docker compose \
@@ -153,15 +188,17 @@ jobs:
             fi
             if [ "$attempt" = 12 ]; then
               echo "::error::$PUBLIC_URL/healthz ne repond pas apres le deploiement"
-              sudo -n docker compose --project-directory "$PROD_DIR" \
-                -f "$GITHUB_WORKSPACE/compose.yaml" -f "$RUNNER_TEMP/compose.deploy.yaml" \
-                logs --tail=50 app || true
+              docker logs --tail=50 movie-together-app-1 || true
               exit 1
             fi
             echo "tentative $attempt : /healthz pas encore vert, nouvel essai dans 5 s"
             sleep 5
           done
 
+      - name: Verifier l'image en service
+        if: steps.relevance.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
           running=$(docker inspect --format '{{.Config.Image}}' movie-together-app-1)
           echo "image en service : $running"
           if [ "$running" != "$IMAGE:main-$SHORT_SHA" ]; then
@@ -200,7 +237,7 @@ jobs:
       # On ne garde que les 5 derniers tags de deploiement. `movie-together-app:latest`,
       # construite par deploy/deploy.sh, n'est jamais touchee.
       - name: Purger les anciennes images de deploiement
-        if: always()
+        if: always() && steps.relevance.outputs.skip != 'true'
         run: |
           set -uo pipefail
           keep=$((5))
@@ -220,6 +257,19 @@ jobs:
       - name: Resume
         if: always()
         run: |
+          if [ '${{ steps.relevance.outputs.skip }}' = true ]; then
+            {
+              echo "## Deploiement saute"
+              echo
+              echo "Ni l'image ni le conteneur ne changent depuis le commit en service."
+              echo
+              echo "- commit : \`$(git rev-parse HEAD)\`"
+              echo "- image conservee : \`${{ steps.relevance.outputs.image }}\`"
+              echo "- verification : \`$PUBLIC_URL/healthz\`"
+              echo "- statut du job : ${{ job.status }}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           {
             echo "## Deploiement production"
             echo
