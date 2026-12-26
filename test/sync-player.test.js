@@ -319,8 +319,16 @@ test('a held member opens no socket before it joins, not even when the network r
   win.fire('online'); await advance(5000);
   assert.equal(sockets.length, 0);
   // A paused room has nothing to lose: the member joins at once.
+  const goals = [];
+  player.backend = { setBufferGoal: (...goal) => goals.push(goal) };
   player.welcome('Alex'); player.join(answer({ phase: 'paused', position: 30 }));
   assert.equal(sockets.length, 1);
+  // It loads as far as everyone else once its clock is set, so that the join itself finds a quiet link.
+  player.ws.onopen(); await advance(100);
+  assert.deepEqual(goals, []);
+  for (let i = 0; i < 3; i++) player.clock.sample(performance.now() - 10, performance.now(), performance.now());
+  await advance(100);
+  assert.deepEqual(goals, [[8, 25, false]]);
 });
 
 test('the film of a held member stays silent until the viewer has given a name', async t => {
@@ -404,10 +412,10 @@ test('the film follows a room that plays behind the name dialog, inside what is 
   let end = 60;
   video.buffered = { length: 1, start: () => 26, end: () => end };
   player.preload(playingAt(26), 40); video.currentTime = 28; video.fire('loadeddata');
-  await advance(11_000);
+  await advance(4500);
   assert.equal(video.currentTime, 28);
-  await advance(2000);
-  assert.ok(Math.abs(video.currentTime - 38.5) < 1, `${video.currentTime}`);
+  await advance(8500);
+  assert.ok(video.currentTime > 35 && video.currentTime <= 39, `${video.currentTime}`);
   // The room passed the end of the buffer: the segment on its way still serves.
   end = 38; const kept = video.currentTime;
   await advance(2000);

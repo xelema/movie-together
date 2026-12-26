@@ -16,6 +16,8 @@ const ENTRY_MARGIN = 1;
 // rest. Measured on three links (docs/playback.md): beyond 4 s the newcomer starts
 // later than by joining at once, and the room gains little.
 const ENTRY_CAP_MS = 4000;
+// Loaded beyond `minBuffer` behind the name dialog, in seconds: enough to follow the room.
+const ENTRY_BUFFER = 12;
 // Left alone on the name dialog, the film stops following the room after this long.
 const ENTRY_IDLE_MS = 120_000;
 
@@ -148,7 +150,7 @@ export class SyncPlayer {
     // navigateurs où la page vit de toute façon jusqu'à son déchargement.
     this.clocker.unref?.();
     // Held: no socket until join(), so the film can load without stopping anybody.
-    this.held = held;
+    this.held = this.sparing = held;
     if (!held) this.connect();
   }
   listen(target, event, handler) { target.addEventListener(event, handler); this.listeners.push(() => target.removeEventListener(event, handler)); }
@@ -279,7 +281,12 @@ export class SyncPlayer {
       if (this.name) this.send({ type: 'identify', name: this.name });
       this.clock = new Clock(); this.lastMessage = performance.now(); this.sequence = 0;
       this.ping();
-      this.initialPings = setInterval(() => { this.ping(); if (this.clock.ready) clearInterval(this.initialPings); }, 60);
+      this.initialPings = setInterval(() => {
+        this.ping();
+        if (!this.clock.ready) return;
+        clearInterval(this.initialPings);
+        if (this.sparing) { this.sparing = false; this.tuneBuffer(); }
+      }, 60);
     };
     ws.onmessage = event => {
       if (this.disposed || this.ws !== ws) return;
@@ -369,16 +376,16 @@ export class SyncPlayer {
     if (!this.held || !this.entry || !this.decoded || video.seeking || this.activating) return;
     if (!this.name && performance.now() - this.entry.at > ENTRY_IDLE_MS) return;
     const target = this.target() + this.offset, span = playableSpan(timeRanges(video.buffered), target);
-    if (span) { if (target - video.currentTime > 10 && span.end - target > 3) this.seekLocal(target); }
+    if (span) { if (target - video.currentTime > 3 && span.end - target > 3) this.seekLocal(target); }
     else if (target > bufferEnd(video) + (this.movie.maxSegmentSeconds ?? 10) || target < this.entryAt - ENTRY_LEAD_MAX - 1) this.seekLocal(this.entryAt = this.entryPoint() + this.offset);
   }
   // The viewer agreed to join: the sound can be unlocked while the film still loads.
-  welcome(name) { this.name = name; this.autoActivate(); }
+  welcome(name) { this.name = name; this.welcomedAt = performance.now(); this.autoActivate(); }
   // Opens the socket, which freezes the room for everyone, once this member has what
   // it takes to start again at once. `room` is a fresh answer: the film or the position
   // can have changed since preload(). A room that is not playing has nothing to lose.
   async join(room, rtt) {
-    const since = performance.now(), waited = () => performance.now() - since;
+    const waited = () => performance.now() - this.welcomedAt;
     const loading = room.movie && Number.isFinite(room.serverNow);
     if (loading) this.preload(room, rtt);
     this.autoActivate();
@@ -441,8 +448,12 @@ export class SyncPlayer {
       clearInterval(this.interval);
       this.interval = setInterval(() => { this.reconcile(); this.report(); }, cadence);
     }
-    if (retune) this.backend?.setBufferGoal?.(this.sync.minBuffer, this.bufferSeconds);
+    if (retune) this.tuneBuffer();
   }
+  // Until it has joined, a held member loads what that takes and no more: a busy link
+  // would slow the join down, and the viewer may still turn back.
+  get bufferGoal() { return this.sparing ? this.sync.minBuffer + ENTRY_BUFFER : this.bufferSeconds; }
+  tuneBuffer() { this.backend?.setBufferGoal?.(this.sync.minBuffer, this.bufferGoal, this.sparing); }
   // Keeps a phone awake while the film runs; the OS drops the lock when the tab hides.
   async acquireWakeLock() {
     if (!('wakeLock' in navigator) || document.hidden || (this.wakeLock && !this.wakeLock.released)) return;
@@ -480,7 +491,7 @@ export class SyncPlayer {
     const start = this.held ? this.entryPoint() : this.target();
     this.entryAt = start + timelineOffset;
     this.backend = createBackend(this.video, url,
-      { timelineOffset, bufferSeconds: this.bufferSeconds, minBuffer: this.sync.minBuffer, bitrate: movie.bitrate,
+      { timelineOffset, bufferSeconds: this.bufferGoal, minBuffer: this.sync.minBuffer, sparing: this.sparing, bitrate: movie.bitrate,
         startPosition: start > 0 ? start + timelineOffset : -1 },
       { onTracksChanged: () => { this.applyTrackChoices(); this.tracks(); },
         onBuffered: () => { if (this.video.readyState >= 3) this.recovering = false; this.reportSoon(); },

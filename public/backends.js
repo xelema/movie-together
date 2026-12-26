@@ -85,6 +85,10 @@ export function pinSubtitleModes(controller) {
 // relieve the quota: a floor just over the reserve asks for no more than the
 // current fragment and the next one.
 export const RESERVE_MARGIN = 1;
+// What the segment reserve adds for a member that has not joined yet, in seconds: it
+// keeps a distant link busy between two segments, then leaves it quiet for the join.
+const SPARING_RESERVE = 5;
+const bufferLengths = (seconds, sparing) => ({ maxBufferLength: seconds, maxMaxBufferLength: sparing ? seconds : seconds * 2 });
 // Healthy playback needed after a fatal-error recovery before the budget refills.
 const HEALTHY_AFTER_RECOVERY_MS = 60_000;
 export function floorForwardBuffer(config, floor) {
@@ -111,7 +115,7 @@ export class HlsJsBackend {
   recoversErrors = true;
   clock = () => performance.now();
 
-  constructor(video, url, { timelineOffset = 0, bufferSeconds = 30, minBuffer = 8, bitrate, startPosition = -1 } = {},
+  constructor(video, url, { timelineOffset = 0, bufferSeconds = 30, minBuffer = 8, sparing = false, bitrate, startPosition = -1 } = {},
     { onTracksChanged, onBuffered, onStalled, onFatal, onEvent } = {}) {
     this.video = video; this.timelineOffset = timelineOffset; this.bitrate = bitrate; this.minBuffer = minBuffer;
     this.mediaRecoveries = 0; this.networkRecoveries = 0; this.recoveredAt = -Infinity;
@@ -119,7 +123,7 @@ export class HlsJsBackend {
     const Loader = window.Hls.DefaultConfig?.loader;
     const off = (() => { try { return localStorage.movieReserve === 'off'; } catch { return false; } })();
     const budget = off ? 0 : reserveBudget(globalThis.navigator?.deviceMemory, isMobileDevice());
-    this.reserve = Loader && budget ? new Reserve({ budget, fragments: (type, level) =>
+    this.reserve = Loader && budget ? new Reserve({ budget, ahead: sparing ? SPARING_RESERVE : undefined, fragments: (type, level) =>
       (type === 'main' ? this.hls.levels : this.hls.audioTracks)?.[level]?.details?.fragments }) : null;
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
       if (frag.type === 'main') emit('reserve', { sn: frag.sn, hit: entry ? (entry.data ? 'ready' : 'pending') : 'miss',
@@ -127,7 +131,7 @@ export class HlsJsBackend {
     });
     // startPosition lets a late joiner fetch the segment at the room position first, instead of the
     // opening minutes it would throw away after its first seek.
-    this.hls = new window.Hls({ ...(fLoader && { fLoader }), startPosition, maxBufferLength: bufferSeconds, maxMaxBufferLength: bufferSeconds * 2,
+    this.hls = new window.Hls({ ...(fLoader && { fLoader }), startPosition, ...bufferLengths(bufferSeconds, sparing),
       maxBufferSize: bufferBytes(bufferSeconds, bitrate), backBufferLength: 60,
       startFragPrefetch: true, enableWorker: true,
       maxBufferHole: 0.5, highBufferWatchdogPeriod: 2, nudgeMaxRetry: 5, nudgeOffset: 0.1,
@@ -180,10 +184,11 @@ export class HlsJsBackend {
   }
 
   // The room's thresholds can change at runtime; hls.js reads its config live.
-  setBufferGoal(minBuffer, bufferSeconds) {
+  setBufferGoal(minBuffer, bufferSeconds, sparing = false) {
     this.minBuffer = minBuffer;
-    Object.assign(this.hls.config, { maxBufferLength: bufferSeconds,
-      maxMaxBufferLength: bufferSeconds * 2, maxBufferSize: bufferBytes(bufferSeconds, this.bitrate) });
+    this.reserve?.reach(sparing ? SPARING_RESERVE : undefined);
+    Object.assign(this.hls.config, { ...bufferLengths(bufferSeconds, sparing),
+      maxBufferSize: bufferBytes(bufferSeconds, this.bitrate) });
   }
 
   audioTracks() {
