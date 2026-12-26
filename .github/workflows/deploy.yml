@@ -31,7 +31,14 @@ env:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # Le filtre `branches: [main]` compare le nom de la branche d'origine : une PR
+    # venue de la branche main d'un fork y repond aussi. Exiger un push sur ce
+    # depot empeche son code d'etre deploye sur la VM.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: self-hosted
     timeout-minutes: 30
     steps:
