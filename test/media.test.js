@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { randomUUID } from 'node:crypto';
 import { createStore } from '../src/storage.js';
 import { run, probeFile, prepareMovie, inspectProbe, codecString, decodeSubtitleText, subtitleFileFormat, addSubtitle, readSubtitleCues, refreshStaleProbes, maxOf, PROBE_SCHEMA } from '../src/media.js';
@@ -351,6 +352,65 @@ test('a text track of the same language spares the film the recognition', async 
   assert.equal(result.subtitles[0].index, probe.subtitles[0].index);
   assert.ok(!stages.includes('ocr'), `expected no recognition, got ${stages.join(', ')}`);
   assert.match(await readFile(path.join(directory, result.generation, result.subtitles[0].filename), 'utf8'), /Bonjour/);
+});
+
+test('embedded text tracks leave in the packaging pass, wherever their lines are', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'movie-night-embedded-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = createStore(root), movie = { id: randomUUID(), title: 'Embedded', status: 'uploaded' }; store.save(movie);
+  const directory = store.directory(movie.id), source = path.join(directory, 'source');
+  const text = (name, stamps) => writeFile(path.join(directory, name),
+    stamps.map((stamp, index) => `${index + 1}\n${stamp},000 --> ${stamp},900\nLigne ${index + 1}.\n`).join('\n'));
+  await text('early.srt', ['00:00:01', '00:00:02']);
+  await text('late.srt', ['00:00:50']);
+  // Past the end of the film: the track exists and holds no line at all.
+  await text('silent.srt', ['00:01:40']);
+  await run(process.env.FFMPEG_PATH || 'ffmpeg', ['-y', '-v', 'error',
+    '-f', 'lavfi', '-i', 'color=c=gray:size=128x72:rate=4', '-i', path.join(directory, 'early.srt'),
+    '-i', path.join(directory, 'late.srt'), '-i', path.join(directory, 'silent.srt'),
+    '-map', '0:v', '-map', '1', '-map', '2', '-map', '3', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+    '-c:s', 'srt', '-t', '60', '-f', 'matroska', source]);
+  const percents = [], children = [], listen = ({ process: child }) => children.push(child);
+  subscribe('child_process', listen);
+  t.after(() => unsubscribe('child_process', listen));
+  const result = await prepareMovie(store, movie, [], [1, 2, 3],
+    { onProgress: progress => { if (progress.stage === 'packaging') percents.push(progress.percent); } });
+  // The probe only opens the file. Every other command given the film reads all of it.
+  const reads = children.filter(child => child.spawnargs.includes(source) && !child.spawnargs.includes('-show_format'));
+  assert.equal(reads.length, 1, 'the film is read once, whatever the number of tracks');
+  const prepared = path.join(directory, result.generation);
+  const starts = [];
+  for (const track of result.subtitles) starts.push((await readSubtitleCues(prepared, track)).map(cue => cue.start));
+  assert.deepEqual(starts, [[1, 2], [50], []]);
+  assert.deepEqual(result.subtitles.map(track => track.index), [1, 2, 3]);
+  // FFmpeg 8 reports the time of its slowest output: the last line of a track, or N/A without any.
+  assert.ok(percents.every(Number.isFinite), JSON.stringify(percents));
+  assert.equal(percents.at(-1), 95);
+});
+
+test('text and PGS tracks share the film clock when the source does not start at zero', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'movie-night-offset-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = createStore(root), movie = { id: randomUUID(), title: 'Offset', status: 'uploaded' }; store.save(movie);
+  const directory = store.directory(movie.id), source = path.join(directory, 'source');
+  const dialogue = path.join(directory, 'dialogue.srt');
+  await writeFile(dialogue, '1\n00:00:01,000 --> 00:00:03,000\nBonjour.\n');
+  await run(process.env.FFMPEG_PATH || 'ffmpeg', ['-y', '-v', 'error', '-copyts',
+    '-f', 'lavfi', '-i', 'color=c=gray:size=320x240:rate=10', '-i', dialogue,
+    '-i', fileURLToPath(new URL('./fixtures/pgs-en.sup', import.meta.url)),
+    '-map', '0:v', '-map', '1', '-map', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+    '-c:s', 'copy', '-metadata:s:s:0', 'language=fre', '-metadata:s:s:1', 'language=eng',
+    '-copyts', '-t', '45', '-output_ts_offset', '5', '-f', 'matroska', source]);
+  const { format } = JSON.parse(await run(process.env.FFPROBE_PATH || 'ffprobe', ['-v', 'error', '-show_format', '-of', 'json', source]));
+  assert.equal(Number(format.start_time), 5);
+  const result = await prepareMovie(store, movie, [], [1, 2]);
+  const prepared = path.join(directory, result.generation);
+  const [french, english] = await Promise.all(result.subtitles.map(track => readSubtitleCues(prepared, track)));
+  assert.deepEqual(french.map(cue => [cue.start, cue.end]), [[1, 3]]);
+  // The fixture's own times: the five seconds before the first picture count for no track.
+  assert.deepEqual(english.map(cue => [cue.start, cue.end]), [[26.319, 28.946], [29.03, 31.157], [31.24, 32.742]]);
+  // The extracted bitmaps weigh on the disk and nobody is served them.
+  assert.deepEqual((await readdir(prepared)).filter(file => file.endsWith('.sup')), []);
 });
 
 test('a progress callback that throws fails the run instead of crashing the process', { timeout: 10_000 }, async () => {

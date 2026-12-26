@@ -15,18 +15,19 @@ export function run(binary, args, { timeout = 48 * 3600_000, cwd, onProgress, in
     const child = spawn(binary, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '', expired = false, failure = null;
     const timer = setTimeout(() => { expired = true; child.kill('SIGKILL'); }, timeout);
-    let progressBuffer = '';
+    let progressBuffer = '', frames = 0;
     child.stdout.on('data', chunk => {
       stdout = (stdout + chunk).slice(-4_000_000);
       if (onProgress && !failure) {
         progressBuffer += chunk;
         const lines = progressBuffer.split('\n'); progressBuffer = lines.pop();
         for (const line of lines) {
+          if (line.startsWith('frame=')) frames = Number(line.slice(6));
           if (!line.startsWith('out_time_us=')) continue;
           // The callback runs inside a stream listener: a throw here (a full disk
           // while saving progress) would escape every promise and kill the server.
           // It fails this run instead, once the process is gone.
-          try { onProgress(Number(line.slice(12)) / 1_000_000); }
+          try { onProgress(Number(line.slice(12)) / 1_000_000, frames); }
           catch (error) { failure = error; child.kill('SIGKILL'); break; }
         }
       }
@@ -322,6 +323,12 @@ export async function addSubtitle(directory, input, { label, language: lang, ind
     await unlink(path.join(directory, filename)).catch(() => {});
     throw error;
   }
+  return registerSubtitle(directory, id, { label, language: lang, duration });
+}
+
+// Completes a track whose sub_<id>.vtt is already written.
+async function registerSubtitle(directory, id, { label, language: lang, duration }) {
+  const filename = `sub_${id}.vtt`;
   // Référence intacte du timing tel qu'importé : l'éditeur mesure le décalage
   // courant contre elle et la réinitialisation l'y ramène. Sa perte dégrade
   // en « origine inconnue », jamais en échec d'import.
@@ -417,8 +424,19 @@ export async function prepareMovie(store, movie, audioIndices, subtitleIndices, 
     '-master_pl_name', 'base.m3u8', '-var_stream_map',
     [...renditions.map((track, index) => `v:${index}${audio.length ? ',agroup:audio' : ''}`), ...audio.map((track, index) => `a:${index},agroup:audio,language:${language(track.language)},default:${index === 0 ? 'yes' : 'no'}`)].join(' '),
     path.join(directory, 'stream_%v.m3u8'));
+  // Embedded subtitles leave in the same read: a run per track would read the whole film again each time.
+  const extracted = embeddedSubs.map(track => ({ ...track, id: randomUUID() }));
+  for (const track of extracted) {
+    args.push('-map', `0:${track.index}`, '-c:s', ...(track.recognisable
+      ? ['copy', path.join(directory, `embedded_${track.index}.sup`)] : ['webvtt', path.join(directory, `sub_${track.id}.vtt`)]));
+  }
   try {
-  await run(process.env.FFMPEG_PATH || 'ffmpeg', args, { cwd: directory, onProgress: seconds => options.onProgress?.({ stage: 'packaging', percent: Math.min(95, Math.round(seconds / movie.probe.duration * 95)) }) });
+  await run(process.env.FFMPEG_PATH || 'ffmpeg', args, { cwd: directory, onProgress: (seconds, frames) => {
+    // FFmpeg 8 reports the time of its slowest output, or N/A before its first packet: a track with
+    // few lines would hold the progress back. The pictures already written ignore the subtitles.
+    const done = extracted.length ? frames / video.frameRate : seconds;
+    if (Number.isFinite(done)) options.onProgress?.({ stage: 'packaging', percent: Math.min(95, Math.round(done / movie.probe.duration * 95)) });
+  } });
   // ffmpeg clamps a fragment's first sample cto onto the fragment's smallest
   // PTS: on an open-GOP boundary the keyframe lands on a leading picture's
   // PTS and Chrome's MSE silently drops the whole append. Put the keyframe back
@@ -462,15 +480,16 @@ export async function prepareMovie(store, movie, audioIndices, subtitleIndices, 
     rendition.width = probe.streams[0].width; rendition.height = probe.streams[0].height;
   }
   const subtitles = [];
-  for (const track of embeddedSubs) {
+  for (const track of extracted) {
     // A bitmap track has no text to demux: it is read back by OCR, and the cues it
     // yields become a subtitle track like any other, timing included.
     if (track.recognisable) {
-      const ordinal = movie.probe.subtitles.findIndex(item => item.index === track.index);
+      const bitmaps = path.join(directory, `embedded_${track.index}.sup`);
       const recognised = path.join(directory, `sub_${track.index}_ocr.vtt`);
-      const { cues } = await ocrSubtitleTrack(source, ordinal, { duration: movie.probe.duration,
+      const { cues } = await ocrSubtitleTrack(bitmaps, 0, { duration: movie.probe.duration,
         temporaryDirectory: directory,
         onProgress: (done, total) => options.onProgress?.({ stage: 'ocr', percent: 95 + Math.round(done / total * 4) }) });
+      await unlink(bitmaps);
       await writeFile(recognised, serializeVtt(cues));
       // No source index here: the input is the recognised file, not the film.
       subtitles.push({ ...await addSubtitle(directory, recognised, { label: track.label, language: track.language,
@@ -479,7 +498,7 @@ export async function prepareMovie(store, movie, audioIndices, subtitleIndices, 
       continue;
     }
     // The source index is kept so a later preparation can repeat this selection.
-    subtitles.push({ ...await addSubtitle(directory, source, { ...track, duration: movie.probe.duration }), index: track.index });
+    subtitles.push({ ...await registerSubtitle(directory, track.id, { ...track, duration: movie.probe.duration }), index: track.index });
   }
   const consumedExternal = external.filter(track => track.kind === 'subtitle');
   for (const track of consumedExternal) {

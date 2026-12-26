@@ -228,6 +228,9 @@ Aucune analyse sonore intégrale ni seconde passe.
 Le coût vidéo reste celui d'une lecture et d'une écriture du fichier avec analyse
 des en-têtes. Le temps dépend du débit disque et de la taille ; aucun décodage
 vidéo intégral n'est ajouté. Une conversion audio peut encore prendre du temps.
+Les pistes de sous-titres intégrées sortent de cette même lecture, texte et image,
+donc en garder dix ne relit pas le film dix fois. Elles partagent son origine de
+temps, y compris quand le fichier ne commence pas à zéro.
 Voir [les tests sur appareils](validation.md).
 
 ## Gain de lecture
