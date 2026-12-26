@@ -1,9 +1,23 @@
 import { ColorRenderer, colorNeedsRenderer, nativeHdrPipeline } from './color-renderer.js';
 import { codecPlayable, createBackend, supportsMime } from './backends.js';
-import { INTERNAL_EVENT_MS, SEEK_SETTLE_MS, selfCaused, roomTarget, decide, playableSpan, readyBlockers, canBegin, subtitleFontSize, shownSubtitleTrack, reviveSubtitleCues } from './sync-core.js';
+import { INTERNAL_EVENT_MS, SEEK_SETTLE_MS, HEAD_GAP, selfCaused, roomTarget, decide, playableSpan, readyBlockers, canBegin, subtitleFontSize, shownSubtitleTrack, reviveSubtitleCues } from './sync-core.js';
 
 // A socket not seen empty for this long is frozen: reports wait for it to drain.
 const SOCKET_STALL_MS = 1000;
+// Joining freezes the room until the newcomer holds `minBuffer`, so the film loads
+// first. It is loaded from a point ahead of a room that plays, in seconds: what plays
+// while the first segments travel would be downloaded for nothing. A distant server
+// needs more of it, and the newcomer sits it out, hence the ceiling.
+const ENTRY_LEAD_MAX = 5;
+const entryLead = rtt => Math.min(ENTRY_LEAD_MAX, rtt / 20);
+// The room keeps playing while the socket opens: loaded beyond `minBuffer`, in seconds.
+const ENTRY_MARGIN = 1;
+// Longest a newcomer waits for that, in milliseconds. After it the room waits for the
+// rest. Measured on three links (docs/playback.md): beyond 4 s the newcomer starts
+// later than by joining at once, and the room gains little.
+const ENTRY_CAP_MS = 4000;
+// Left alone on the name dialog, the film stops following the room after this long.
+const ENTRY_IDLE_MS = 120_000;
 
 export class Clock {
   constructor() { this.samples = []; }
@@ -29,7 +43,7 @@ export function bufferEnd(video) {
 }
 
 export class SyncPlayer {
-  constructor({ video, roomId, name = '', forceShader = false, onStatus, onState, onTracks, onActivation, onVoice, onWebcam }) {
+  constructor({ video, roomId, name = '', forceShader = false, onStatus, onState, onTracks, onActivation, onVoice, onWebcam, held = false }) {
     Object.assign(this, { video, roomId, forceShader, onStatus, onState, onTracks, onActivation, onVoice, onWebcam });
     this.offset = 0; this.audioChoice = 0; this.subtitleChoice = -1;
     // WebVTT's floor for the cue line: the value positionSubtitles keeps while the
@@ -46,12 +60,10 @@ export class SyncPlayer {
     this.listen(video, 'waiting', () => { if (this.state?.phase === 'playing' && this.serverTime() >= this.state.startsAt) this.report(false); });
     this.listen(video, 'canplay', () => {
       this.recovering = false;
-      if (!this.activated && !this.activating && !this.autoActivationTried) {
-        this.autoActivationTried = true; this.activate();
-      }
+      this.autoActivate();
     });
     this.listen(video, 'loadedmetadata', () => { this.applyTrackChoices(); this.tracks(); this.positionSubtitles(); });
-    this.listen(video, 'loadeddata', () => { this.decoded = true; });
+    this.listen(video, 'loadeddata', () => { this.decoded = true; this.follow(); });
     this.listen(video, 'emptied', () => { this.decoded = false; });
     this.listen(video, 'seeked', () => this.reportSoon());
     this.listen(video.textTracks, 'addtrack', event => {
@@ -108,7 +120,7 @@ export class SyncPlayer {
     this.listen(window, 'offline', () => { this.command('pause'); this.report(false);
       this.onStatus('Connexion perdue. Séance en pause. / 연결이 끊겨 일시정지되었습니다.'); });
     this.listen(window, 'online', () => {
-      if (this.disposed || this.failure) return;
+      if (this.disposed || this.failure || this.held) return;
       if (!this.ws || this.ws.readyState >= (WebSocket.CLOSING ?? 2)) {
         this.retries = 0;
         clearTimeout(this.retry); this.retry = null;
@@ -135,7 +147,9 @@ export class SyncPlayer {
     // Sous Node un intervalle oublié retient le process ; unref est absent des
     // navigateurs où la page vit de toute façon jusqu'à son déchargement.
     this.clocker.unref?.();
-    this.connect();
+    // Held: no socket until join(), so the film can load without stopping anybody.
+    this.held = held;
+    if (!held) this.connect();
   }
   listen(target, event, handler) { target.addEventListener(event, handler); this.listeners.push(() => target.removeEventListener(event, handler)); }
   // Observateurs en lecture seule (télémétrie) : un observateur qui jette ne
@@ -238,7 +252,9 @@ export class SyncPlayer {
   }
   serverTime() { return performance.now() + this.clock.offset; }
   position() { return Math.max(0, this.video.currentTime - this.offset); }
-  target() { return roomTarget(this.state, this.serverTime()); }
+  target() {
+    return this.held ? roomTarget(this.entry?.state, performance.now() + (this.entry?.offset ?? 0)) : roomTarget(this.state, this.serverTime());
+  }
   send(message) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message)); }
   // PCM frames ride the same socket. The 64 Kio bufferedAmount bound from #39
   // aborts the prise rather than dropping audio silently or stalling the page.
@@ -263,7 +279,7 @@ export class SyncPlayer {
       if (this.name) this.send({ type: 'identify', name: this.name });
       this.clock = new Clock(); this.lastMessage = performance.now(); this.sequence = 0;
       this.ping();
-      this.initialPings = setInterval(() => { this.ping(); if (this.clock.ready) clearInterval(this.initialPings); }, 200);
+      this.initialPings = setInterval(() => { this.ping(); if (this.clock.ready) clearInterval(this.initialPings); }, 60);
     };
     ws.onmessage = event => {
       if (this.disposed || this.ws !== ws) return;
@@ -279,7 +295,7 @@ export class SyncPlayer {
       if (message.type === 'error') this.onStatus(message.error);
       if (message.type === 'state') {
         const previousPhase = this.state?.phase;
-        this.state = message.state;
+        this.state = message.state; this.lost = false;
         // Vue serveur telle que reçue ; la télémétrie la déduplique elle-même.
         this.emit('state', { phase: message.state.phase, epoch: message.state.epoch,
           pos: message.state.position, startsAt: message.state.startsAt, dur: message.state.duration,
@@ -304,7 +320,7 @@ export class SyncPlayer {
         retries: this.retries || undefined, ms: Math.round(performance.now() - connectAt) });
       this.onVoice?.(null);
       this.onWebcam?.(null);
-      clearInterval(this.initialPings); this.pauseLocal(); clearTimeout(this.startTimer); this.state = null;
+      clearInterval(this.initialPings); this.pauseLocal(); clearTimeout(this.startTimer); this.state = null; this.lost = true;
       clearTimeout(this.seekTimer); this.seekTimer = null; this.seekWanted = undefined;
       if ([1000, 1008].includes(event.code)) this.failure = 'Room fermée ou session expirée.';
       const full = event.code === 4001;
@@ -330,6 +346,59 @@ export class SyncPlayer {
       this.emit('ws', { ev: 'error', to: this.ws?.readyState, ms: Math.round(performance.now() - connectAt) });
       this.onStatus('Connexion à la room impossible. Vérifier l’invitation.');
     };
+  }
+  // Loads the film of a room this member has not joined yet. `room` is what
+  // GET /api/rooms/:id answered and `rtt` how long it took.
+  preload(room, rtt = 0) {
+    this.entry = { state: room.state, offset: room.serverNow - performance.now(), lead: entryLead(rtt), at: performance.now() };
+    if (room.sync) this.applySync(room.sync);
+    if (this.failure || room.movie?.id !== this.movie?.id || room.movie?.generation !== this.movie?.generation) this.load(room.movie);
+    else this.follow();
+    this.follower ??= setInterval(() => this.follow(), 500);
+  }
+  entryPoint() {
+    const { state, lead } = this.entry, target = this.target();
+    // Close to the end there is nothing left to be ahead of.
+    return state.phase === 'playing' && target + lead + this.sync.minBuffer < state.duration ? target + lead : target;
+  }
+  // The room plays on while the name is typed. The playhead follows it through what is
+  // loaded. It aims again only once the room is out of reach of the segment on its way,
+  // because a seek outside the buffer throws that one away.
+  follow() {
+    const { video } = this;
+    if (!this.held || !this.entry || !this.decoded || video.seeking || this.activating) return;
+    if (!this.name && performance.now() - this.entry.at > ENTRY_IDLE_MS) return;
+    const target = this.target() + this.offset, span = playableSpan(timeRanges(video.buffered), target);
+    if (span) { if (target - video.currentTime > 10 && span.end - target > 3) this.seekLocal(target); }
+    else if (target > bufferEnd(video) + (this.movie.maxSegmentSeconds ?? 10) || target < this.entryAt - ENTRY_LEAD_MAX - 1) this.seekLocal(this.entryAt = this.entryPoint() + this.offset);
+  }
+  // The viewer agreed to join: the sound can be unlocked while the film still loads.
+  welcome(name) { this.name = name; this.autoActivate(); }
+  // Opens the socket, which freezes the room for everyone, once this member has what
+  // it takes to start again at once. `room` is a fresh answer: the film or the position
+  // can have changed since preload(). A room that is not playing has nothing to lose.
+  async join(room, rtt) {
+    const since = performance.now(), waited = () => performance.now() - since;
+    const loading = room.movie && Number.isFinite(room.serverNow);
+    if (loading) this.preload(room, rtt);
+    this.autoActivate();
+    while (loading && room.state.phase === 'playing' && !this.disposed && !this.failure && !this.loaded() &&
+      (waited() < ENTRY_CAP_MS || (!this.reached() && waited() < ENTRY_CAP_MS + ENTRY_LEAD_MAX * 1000))) await new Promise(resolve => setTimeout(resolve, 100));
+    if (this.disposed) return;
+    clearInterval(this.follower);
+    this.emit('entry', { phase: room.state?.phase, ms: Math.round(waited()), ahead: +(bufferEnd(this.video) - this.offset - this.target()).toFixed(1) });
+    this.held = false;
+    this.connect();
+  }
+  // Joining before the room gets to what was loaded for it would throw that away.
+  reached() {
+    const { video } = this, head = playableSpan(timeRanges(video.buffered), video.currentTime)?.start ?? this.entryAt;
+    return this.target() + this.offset >= Math.min(head, this.entryAt) - HEAD_GAP;
+  }
+  loaded() {
+    const { video } = this, target = this.target(), end = playableSpan(timeRanges(video.buffered), target + this.offset)?.end;
+    return this.activated && video.readyState >= 3 && !video.seeking && (!this.colorRenderer || this.colorRenderer.ready) &&
+      end - this.offset - target >= Math.min(this.sync.minBuffer + ENTRY_MARGIN, this.entry.state.duration - target - .5);
   }
   // Drapeaux d'activation lus par la télémétrie : un événement uniquement quand
   // la paire bouge, avec le nom de l'erreur quand l'autoplay est refusé.
@@ -408,9 +477,11 @@ export class SyncPlayer {
     if (this.failure) return;
     const url = `/media/${movie.id}/${this.rendition.manifest}`;
     const timelineOffset = this.rendition.timelineOffset ?? 0;
+    const start = this.held ? this.entryPoint() : this.target();
+    this.entryAt = start + timelineOffset;
     this.backend = createBackend(this.video, url,
       { timelineOffset, bufferSeconds: this.bufferSeconds, minBuffer: this.sync.minBuffer, bitrate: movie.bitrate,
-        startPosition: this.target() > 0 ? this.target() + timelineOffset : -1 },
+        startPosition: start > 0 ? start + timelineOffset : -1 },
       { onTracksChanged: () => { this.applyTrackChoices(); this.tracks(); },
         onBuffered: () => { if (this.video.readyState >= 3) this.recovering = false; this.reportSoon(); },
         onStalled: () => { this.pauseLocal(); this.report(false); this.recovering = true; },
@@ -461,6 +532,13 @@ export class SyncPlayer {
   }
   tracks() {
     this.onTracks(this.backend?.audioTracks() ?? [], this.backend?.subtitleTracks() ?? []);
+  }
+  // Behind the name dialog nothing plays: the viewer has not agreed to join yet, and
+  // a refusal then would cost them a second click.
+  autoActivate() {
+    if (this.held && !this.name) return;
+    if (this.activated || this.activating || this.autoActivationTried || this.video.readyState < 3) return;
+    this.autoActivationTried = true; this.activate();
   }
   async activate() {
     if (!this.movie || this.activating || this.failure) return;
@@ -644,7 +722,7 @@ export class SyncPlayer {
   }
   dispose() {
     this.disposed = true; if (this.subtitleFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.subtitleFrame);
-    clearInterval(this.interval); clearInterval(this.pinger); clearInterval(this.initialPings); clearInterval(this.clocker);
+    clearInterval(this.interval); clearInterval(this.pinger); clearInterval(this.initialPings); clearInterval(this.clocker); clearInterval(this.follower);
     clearTimeout(this.startTimer); clearTimeout(this.retry); clearTimeout(this.seekTimer); this.subtitleObserver?.disconnect(); this.listeners.forEach(remove => remove());
     this.ws?.close(1000); this.pauseLocal(); this.colorRenderer?.dispose(); this.colorRenderer = null; this.markShader(); this.backend?.destroy(); this.lastSubtitleTrack = null; this.video.removeAttribute('src'); this.video.load(); this.pendingPauses = 0; this.pendingPlays = 0;
     this.releaseWakeLock();

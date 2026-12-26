@@ -275,8 +275,8 @@ function updatePlayback(controller) {
   const needsSound = controller.activationBlocked;
   // A paused room waiting on the viewer's click is not loading: the overlay
   // would hide the central play button under an endless spinner.
-  const loading = controller.recovering || (!controller.activated && phase !== 'paused');
-  const message = controller.failure ? label(controller.failure) : navigator.onLine === false ? t('Connexion perdue. Séance en pause.', '연결이 끊겨 일시정지되었습니다.') : !phase ? t('Reconnexion…', '다시 연결 중…') :
+  const loading = !phase || controller.recovering || (!controller.activated && phase !== 'paused');
+  const message = controller.failure ? label(controller.failure) : navigator.onLine === false ? t('Connexion perdue. Séance en pause.', '연결이 끊겨 일시정지되었습니다.') : !phase && controller.lost ? t('Reconnexion…', '다시 연결 중…') :
     needsSound ? t('Un clic pour activer le son', '클릭하여 소리를 켜세요') :
     loading ? t('Chargement du film…', '영화를 불러오는 중…') :
     phase === 'buffering' ? waiting.length ? t(`En attente de ${waiting.join(', ')}…`, `${waiting.join(', ')} 님을 기다리는 중…`, `Đang chờ ${waiting.join(', ')}…`) : blockers.length ? t('Chargement du film…', '영화를 불러오는 중…') : t('La séance va commencer…', '곧 재생됩니다…', 'Buổi xem sắp bắt đầu…') : '';
@@ -806,20 +806,29 @@ prepareDialog.addEventListener('close', () => { $('prepare-body').replaceChildre
 
 async function enterRoom(id, name, context = {}) {
   let named = false;
+  disposePlayer();
   if (!name) {
+    // The film loads behind the dialog, because joining stops the room for everyone
+    // until this viewer can play.
+    let asking = true;
+    readRoom(id).then(({ roomState, rtt }) => {
+      if (asking && roomState.movie && Number.isFinite(roomState.serverNow)) openPlayer(id, roomState, context).preload(roomState, rtt);
+    }).catch(() => {});
     $('room-name').value = localStorage.getItem('nickname') || '';
     $('name-context').hidden = !context.code;
     $('name-code').textContent = context.code ?? ''; $('name-movie').textContent = context.title ?? '';
     name = await askDialog('name-dialog', 'room-name');
-    if (!name) return;
-    named = true;
+    asking = false;
+    if (!name) { disposePlayer(); return; }
+    named = true; player?.welcome(name);
   }
   $('room-code').textContent = context.code ?? '';
   localStorage.setItem('nickname', name); showSettings(false);
-  const roomState = await api(`/api/rooms/${id}`); session = await api('/api/session');
+  // Asked again: the film or the position can have changed behind the dialog.
+  const { roomState, rtt } = await readRoom(id).catch(error => { disposePlayer(); throw error; });
   roomLanguages = roomState.languages ?? null;
   setScopeLanguages(roomLanguages ?? ['fr', 'ko', 'vi']); translate();
-  disposePlayer(); activeRoom = id; roomMessage = null;
+  activeRoom = id; roomMessage = null;
   $('voice-mic').hidden = $('voice-local').hidden = $('voice-result').hidden = true;
   $('webcam-toggle').hidden = $('webcam-overlay').hidden = true;
   $('entry').hidden = true; $('library').hidden = true; $('watch').hidden = false; $('choose-film').hidden = !session.admin;
@@ -828,7 +837,27 @@ async function enterRoom(id, name, context = {}) {
   // à l'attache, donc une réécriture qui l'efface la rendrait sans effet.
   const keep = new URLSearchParams(location.hash.slice(1)).get('telemetry');
   history.replaceState(null, '', `${adminPage ? '/admin' : '/'}#room=${id}${keep ? `&telemetry=${keep}` : ''}`);
-  player = window.player = new SyncPlayer({ video: $('video'), roomId: id, name,
+  if (!player) openPlayer(id, roomState, context).welcome(name);
+  $('movie-title').textContent = roomState.movie?.title ?? ''; $('member-count').textContent = ''; $('participants').replaceChildren();
+  player.join(roomState, rtt);
+  act('join', name);
+  if (named) act('nickname');
+  if (sessionStorage.getItem('hdr')) act('hdr', sessionStorage.getItem('hdr'));
+  const onEvent = (type, fields) => { try { telemetry?.event(type, fields); } catch { } };
+  voice = attachVoice({ mic: $('voice-mic'), local: $('voice-local'), supertitle: $('voice-result'), player, t, label, onEvent });
+  webcam = attachWebcam({ toggle: $('webcam-toggle'), overlay: $('webcam-overlay'), player, t, label, onEvent });
+  refreshBandwidth();
+  if (session.admin) { movies = await api('/api/movies'); selectOptions($('room-movie'), movies.filter(movie => movie.status === 'ready').map(movie => [movie.id, movie.title])); }
+}
+async function readRoom(id) {
+  const asked = performance.now();
+  const [roomState, fresh] = await Promise.all([api(`/api/rooms/${id}`), api('/api/session')]); session = fresh;
+  return { roomState, rtt: performance.now() - asked };
+}
+// The player comes held: nothing opens a socket before join().
+function openPlayer(id, roomState, context) {
+  trackRestore = { movie: undefined, pending: new Set() };
+  player = window.player = new SyncPlayer({ video: $('video'), roomId: id, held: true,
     forceShader: sessionStorage.getItem('hdr') === 'shader',
     onVoice: message => voice?.message(message),
     onWebcam: message => webcam?.message(message),
@@ -879,18 +908,11 @@ async function enterRoom(id, name, context = {}) {
     telemetry = attachTelemetry(player, $('video'), id, { context: {
       code: roomState.code ?? context.code, probe: roomState.probe === true,
       languages: roomState.languages ?? roomLanguages, movie: roomState.movie,
-      sync: roomState.sync, admin: session.admin === true, name,
+      sync: roomState.sync, admin: session.admin === true,
       forceShader: sessionStorage.getItem('hdr') === 'shader', hdr: sessionStorage.getItem('hdr'),
       enter: context.enter ?? (adminPage ? 'admin' : 'room') } });
   } catch { telemetry = null; }
-  act('join');
-  if (named) act('nickname');
-  if (sessionStorage.getItem('hdr')) act('hdr', sessionStorage.getItem('hdr'));
-  const onEvent = (type, fields) => { try { telemetry?.event(type, fields); } catch { } };
-  voice = attachVoice({ mic: $('voice-mic'), local: $('voice-local'), supertitle: $('voice-result'), player, t, label, onEvent });
-  webcam = attachWebcam({ toggle: $('webcam-toggle'), overlay: $('webcam-overlay'), player, t, label, onEvent });
-  refreshBandwidth();
-  if (session.admin) { movies = await api('/api/movies'); selectOptions($('room-movie'), movies.filter(movie => movie.status === 'ready').map(movie => [movie.id, movie.title])); }
+  return player;
 }
 $('language').addEventListener('change', handle(async () => { localStorage.setItem('language', $('language').value); translate(); notice(); if (!player && !uploadBusy) await refresh(); }));
 // The refusal is said next to the field, not only in the toast at the corner:

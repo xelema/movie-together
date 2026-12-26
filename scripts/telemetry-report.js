@@ -76,7 +76,7 @@ function clientReport(file, events) {
   console.log(`\n===== ${path.basename(file)} =====`);
   if (caps) {
     const screen = caps.screen ? `${caps.screen.w}x${caps.screen.h}${caps.screen.depth ? ` @${caps.screen.depth}b` : ''}` : '?';
-    console.log(`participant : ${caps.name ?? '?'} · ${caps.platform ?? '?'}${caps.mobile ? ' (mobile)' : ''} · ${caps.ua?.match(/\(([^)]*)\)/)?.[1] ?? caps.ua}`);
+    console.log(`participant : ${caps.name ?? of(events, 'action').find(event => event.act === 'join')?.value ?? '?'} · ${caps.platform ?? '?'}${caps.mobile ? ' (mobile)' : ''} · ${caps.ua?.match(/\(([^)]*)\)/)?.[1] ?? caps.ua}`);
     console.log(`écran : ${screen} @${caps.dpr}x · fenêtre ${caps.viewport ? `${caps.viewport.w}x${caps.viewport.h}` : '?'} · gamut ${caps.color?.gamut ?? '?'} · dynamic-range ${caps.color?.range ?? '?'} · ${caps.tz ?? ''} · cœurs ${caps.cores ?? '?'}`);
     console.log(`GPU : ${caps.gpu?.renderer ?? '?'} · webgl2 ${caps.gpu?.webgl2 ?? '?'} · maxTexture ${caps.gpu?.maxTexture ?? '?'}`);
     const playable = caps.canPlay ?? {}, muxable = caps.mse ?? {};

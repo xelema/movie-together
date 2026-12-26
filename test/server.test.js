@@ -280,7 +280,10 @@ test('authenticated upload, original video and audio, private rooms and access c
   const [aState, bState] = await Promise.all([aNext, bNext]);
   assert.ok(aState.members.some(member => member.reason === 'not-ready' && member.blockers?.includes('activation')));
   assert.ok(bState.members.every(member => member.waiting !== undefined && member.reason === undefined && member.blockers === undefined));
+  const asked = performance.now();
   const guestRoom = await (await request(`/api/rooms/${room.id}`, { cookie: guest })).json();
+  // The clock of `startsAt` rides along: a viewer who has not joined yet can tell where the film is.
+  assert.ok(guestRoom.serverNow >= asked && guestRoom.serverNow <= performance.now());
   assert.ok(guestRoom.members.every(member => member.reason === undefined));
   const adminRoom = await (await request(`/api/rooms/${room.id}`, { cookie })).json();
   assert.ok(adminRoom.members.some(member => member.reason));
