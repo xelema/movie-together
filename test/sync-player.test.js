@@ -148,6 +148,36 @@ test('a click on the progress bar while the séance plays seeks without pausing 
   assert.deepEqual(commands(sent).map(message => message.command), ['seek', 'pause']);
 });
 
+test('a report due while a seek settles does not cost the room its seek', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { video, create } = fakeDom(t);
+  const { player, sent } = create();
+  const room = new Room({ now: () => performance.now() });
+  room.join('me'); room.load(100);
+  Object.assign(room, { phase: 'playing', wantsPlay: true, startsAt: performance.now() - 1000, position: 19 });
+  const refused = [];
+  // A distant room: what it answers has not come back when the seek leaves.
+  player.ws.send = message => {
+    const parsed = JSON.parse(message); sent.push(parsed);
+    if (parsed.type === 'report') room.report('me', parsed);
+    if (parsed.type === 'command' && !room.command('me', { ...parsed, type: parsed.command }).changed) refused.push(parsed.command);
+  };
+  player.activated = true;
+  video.paused = false; video.currentTime = 20;
+  deliver(player, room.snapshot());
+  // The click lands 100 ms before the next report is due, inside the 150 ms the seek takes to settle.
+  t.mock.timers.tick(100);
+  player.beginLocalToggle(); video.pause(); player.endLocalToggle();
+  player.seek(60);
+  t.mock.timers.tick(150);
+  assert.deepEqual(commands(sent).map(message => message.command), ['seek']);
+  assert.deepEqual(refused, []);
+  assert.equal(room.position, 60);
+  // Reports come back with the first tick after the seek left.
+  t.mock.timers.tick(150);
+  assert.equal(sent.filter(message => message.type === 'report').length, 1);
+});
+
 test('a start interrupted by our own pause keeps the activation', async t => {
   const { video, create } = fakeDom(t);
   const { player } = create();
