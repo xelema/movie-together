@@ -336,6 +336,16 @@ test('a held member opens no socket before it joins, not even when the network r
   assert.deepEqual(goals, [[8, 25, false]]);
 });
 
+test('a server that does not give its clock is joined at once, as before', async t => {
+  virtualTime(t);
+  const { sockets, hold } = fakeDom(t);
+  const { player, loaded } = hold();
+  player.welcome('Alex'); player.join({ ...playingAt(30), serverNow: undefined });
+  assert.equal(sockets.length, 1);
+  // The film comes with the first state, and so does its position.
+  assert.deepEqual(loaded, []);
+});
+
 test('the film of a held member stays silent until the viewer has given a name', async t => {
   const { video, hold } = fakeDom(t);
   const { player } = hold();

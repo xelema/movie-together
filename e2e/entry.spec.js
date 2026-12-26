@@ -61,11 +61,12 @@ const arrive = async browser => {
   const context = await browser.newContext(), page = await context.newPage();
   page.setDefaultTimeout(15_000);
   page.on('pageerror', error => errors.push(error.message));
-  const sockets = [];
+  const sockets = [], journal = [];
   page.on('websocket', socket => sockets.push(socket.url()));
+  page.on('request', request => { if (request.url().endsWith('/telemetry') && request.method() === 'POST') journal.push(...request.postDataJSON().events.map(event => event.type)); });
   await page.goto('/');
   await page.locator('#join-form input').fill(room.code);
-  return { context, page, sockets };
+  return { context, page, sockets, journal };
 };
 const enterCode = async page => { await page.locator('#join-form button').click(); await expect(page.locator('#name-dialog')).toBeVisible(); };
 const giveName = async page => { await page.locator('#room-name').fill('Alex'); await page.locator('#name-dialog button').click(); };
@@ -95,7 +96,7 @@ test.afterAll(async () => { await admin?.close(); });
 
 test('the film loads behind the name dialog and cancelling it leaves the séance alone', async ({ browser }) => {
   await play(2);
-  const { context, page, sockets } = await arrive(browser);
+  const { context, page, sockets, journal } = await arrive(browser);
   await enterCode(page);
   await expect.poll(() => buffered(page), { timeout: 15_000 }).toBeGreaterThan(5);
   expect(await page.evaluate(() => document.querySelector('#video').paused)).toBe(true);
@@ -112,6 +113,10 @@ test('the film loads behind the name dialog and cancelling it leaves the séance
   await enterCode(page); await giveName(page);
   await expect.poll(() => member.members.length, { timeout: 15_000 }).toBe(2);
   await expect.poll(() => moving(page), { timeout: 15_000 }).toBe(true);
+  // The journal of that arrival tells how the film loaded before it joined.
+  await expect.poll(() => journal.includes('entry'), { timeout: 15_000 }).toBe(true);
+  expect(journal.indexOf('session-start')).toBe(0);
+  expect(journal.slice(0, journal.indexOf('entry'))).toContain('video-loadedmetadata');
   await context.close();
 });
 
