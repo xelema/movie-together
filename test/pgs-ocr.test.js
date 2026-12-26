@@ -52,6 +52,9 @@ test('a PGS track of a real film decodes to images the recogniser can read', asy
   // test), so assert on what the caption says, not on a perfect transcription.
   assert.match(cue.text, /hot, sunny day/);
   assert.match(cue.text, /Southern Ca/);
+  // The stream clears the screen after each caption: a cue ends there, not at the next
+  // caption nor at the end of the film.
+  assert.deepEqual(cues.map(({ end }) => Number(end.toFixed(3))), [28.946, 31.157, 32.742]);
 });
 
 // A minimal PGS stream: one presentation per display set showing object 1 at the
@@ -148,8 +151,8 @@ test('ocrSubtitleTrack runs in a worker, forwards progress and enforces ffmpeg t
       onProgress: (done, total) => progress.push([done, total]),
     });
     assert.ok(result.images > 0);
-    assert.ok(progress.length > 0);
-    assert.equal(progress.at(-1)[0], progress.at(-1)[1]);
+    // Only the images count: the screens that clear them take no time to read.
+    assert.deepEqual(progress, [[1, 3], [2, 3], [3, 3]]);
     await new Promise(resolve => setTimeout(resolve, 40));
   } finally { clearInterval(probe); }
   assert.ok(lag < 400, `event loop blocked ${Math.round(lag)} ms`);
