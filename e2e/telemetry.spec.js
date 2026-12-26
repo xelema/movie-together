@@ -11,8 +11,9 @@ test.setTimeout(180_000);
 const TELEMETRY_ROOT = path.resolve('data/e2e');
 
 // Le journal d'une séance vit sous data/e2e/<instance>/telemetry/ : l'instance
-// est tirée au sort par e2e/server.js, donc le ou les fichiers sont retrouvés
-// par leur date de modification, jamais par un chemin supposé.
+// dépend du port choisi par e2e/server.js, et d'anciens runs peuvent en avoir
+// laissé d'autres. Les fichiers sont donc retrouvés par leur date de
+// modification, jamais par un chemin supposé.
 async function journals(since) {
   const found = [];
   let instances = [];

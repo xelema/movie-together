@@ -1,6 +1,5 @@
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { createApplication } from '../src/app.js';
 import { run } from '../src/media.js';
 
@@ -12,7 +11,14 @@ await run(process.env.FFMPEG_PATH || 'ffmpeg', ['-y', '-v', 'error', '-f', 'lavf
   '-x264-params', 'colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc',
   '-color_primaries', 'bt2020', '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc',
   '-c:a', 'aac', '-ac', '2', '-metadata:s:a:0', 'language=fra', '-metadata:s:a:1', 'language=eng', path.join(root, 'fixture.mp4')]);
-const dataDir = path.join(root, randomUUID());
+// Playwright tue ce serveur sans lui laisser le temps de nettoyer : chaque port
+// garde donc un seul dossier, vidé au démarrage, au lieu d'en laisser un par run.
+// Une seule reprise si un autre programme tient encore un fichier : Node la rejoue
+// à chaque niveau de dossier, et avec dix un fichier bloqué dépasserait les 60 s
+// que Playwright laisse au démarrage.
+const port = Number(process.env.E2E_PORT) || 3100;
+const dataDir = path.join(root, `run-${port}`);
+await rm(dataDir, { recursive: true, force: true, maxRetries: 1, retryDelay: 500 });
 // Fournisseur factice au niveau de la couture serveur : aucune donnée réseau ni
 // micro réel. Le garde-fou silence/bruit est local au serveur (#45). La session
 // Live factice émet un fragment puis complète au flush, dans le sens figé (#44).
@@ -45,7 +51,6 @@ const voiceService = {
 // elle-meme repondre 429, ce qui faisait tomber la preparation et huit tests
 // qui en dependent. Le limiteur reste arme pour de vrai, il ne s'applique
 // simplement pas au serveur de test.
-const port = Number(process.env.E2E_PORT) || 3100;
 const instance = createApplication({ dataDir, origin: `http://localhost:${port}`, password: 'browser-test-password', voiceService,
   env: { ...process.env, VOICE_QUOTA: '10', VOICE_COOLDOWN: '1', LOGIN_LIMIT: '1000', INVITE_LIMIT: '1000' } });
 instance.server.listen(port, '127.0.0.1');
