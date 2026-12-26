@@ -6,6 +6,7 @@ import os from 'node:os';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { randomUUID } from 'node:crypto';
 import { createStore } from '../src/storage.js';
+import jschardet from 'jschardet';
 import { run, probeFile, prepareMovie, inspectProbe, codecString, decodeSubtitleText, subtitleFileFormat, addSubtitle, readSubtitleCues, refreshStaleProbes, maxOf, PROBE_SCHEMA } from '../src/media.js';
 import { fileURLToPath } from 'node:url';
 import { defaultTrackNames } from '../public/track-names.js';
@@ -83,6 +84,20 @@ test('decodes legacy subtitle charsets to UTF-8', () => {
   assert.equal(decodeSubtitleText(Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from('Café', 'utf16le')])), 'Café');
   assert.equal(decodeSubtitleText(Buffer.from('Caf\xE9 \xE0 la f\xEAte', 'latin1')), 'Café à la fête');
   assert.equal(decodeSubtitleText(Buffer.from('1\n00:00:01,000 --> 00:00:03,000\nPlain.\n')), '1\n00:00:01,000 --> 00:00:03,000\nPlain.\n');
+});
+
+test('valid UTF-8 skips charset detection, escape and null bytes still go through it', t => {
+  const detect = t.mock.method(jschardet, 'detect');
+  const calls = buffer => { const before = detect.mock.callCount(); const text = decodeSubtitleText(buffer); return { text, asked: detect.mock.callCount() - before }; };
+  const cues = '1\n00:00:01,000 --> 00:00:03,000\nOù étais-tu ? 오늘 밤에는 달이 떴네요.\n';
+  assert.deepEqual(calls(Buffer.from(cues)), { text: cues, asked: 0 });
+  // ISO-2022-JP is pure ASCII with escapes: read as UTF-8 it would pass and come out garbled.
+  const japanese = Buffer.from('\x1b$B$3$s$P$s$O!#:#Lk$O1G2h$r8+$^$7$g$&!#\x1b(B', 'latin1');
+  assert.deepEqual(calls(japanese), { text: 'こんばんは。今夜は映画を見ましょう。', asked: 1 });
+  // ASCII text in UTF-16 without a BOM is valid UTF-8 as well, with a null after each letter.
+  assert.equal(calls(Buffer.from('Plain text.', 'utf16le')).asked, 1);
+  assert.equal(calls(Buffer.from('Plain text.', 'utf16le').swap16()).asked, 1);
+  assert.deepEqual(calls(Buffer.from('Caf\xE9 \xE0 la f\xEAte', 'latin1')), { text: 'Café à la fête', asked: 1 });
 });
 
 test('identifies subtitle files without extension by converting them', async t => {

@@ -53,6 +53,11 @@ export function decodeSubtitleText(buffer) {
   if (buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) return new TextDecoder('utf-8').decode(buffer.subarray(3));
   if (buffer[0] === 0xff && buffer[1] === 0xfe) return new TextDecoder('utf-16le').decode(buffer.subarray(2));
   if (buffer[0] === 0xfe && buffer[1] === 0xff) return new TextDecoder('utf-16be').decode(buffer.subarray(2));
+  // Detection reads the whole file on the main thread: near the 2 MB cap it stalled every room.
+  // Escape (ISO-2022) and null (UTF-16 without a BOM) bytes are valid UTF-8 too, so those stay with the detector.
+  if (!buffer.includes(0x1b) && !buffer.includes(0x00)) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buffer); } catch { }
+  }
   const detected = jschardet.detect(buffer)?.encoding?.toLowerCase();
   const singleByte = !detected || /^(windows-125|iso-8859|ascii|tis-620|koi8|x-mac)/.test(detected);
   // A single-byte guess can silently mangle real EUC-KR text, while its strict decoder only accepts the genuine thing.
