@@ -162,7 +162,7 @@ export function reserveLoader(Base, reserve, onTake) {
       entry.promise.then(ready => {
         if (this.timer === timer) { clearTimeout(timer); this.timer = null; }
         if (this.activeEntry === entry) this.activeEntry = null;
-        if (this.stats.aborted || this.served !== callbacks) return;
+        if (this.served !== callbacks || this.stats.aborted) return;
         this.served = null;
         Object.assign(this.stats.loading, ready.timing);
         this.stats.loaded = this.stats.total = ready.bytes;
@@ -170,7 +170,7 @@ export function reserveLoader(Base, reserve, onTake) {
       }, () => {
         if (this.timer === timer) { clearTimeout(timer); this.timer = null; }
         if (this.activeEntry === entry) this.activeEntry = null;
-        if (this.stats.aborted || this.served !== callbacks) return;
+        if (this.served !== callbacks || this.stats.aborted) return;
         this.served = null;
         this.direct(context, config, callbacks);
       });
