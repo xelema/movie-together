@@ -19,6 +19,7 @@ const RETRY_MIN = 1000;     // premier délai après un lot refusé
 const RETRY_MAX = 60_000;   // plafond du recul exponentiel
 const RAF_EVERY = 60;       // un échantillon rAF toutes les 60 secondes…
 const RAF_MS = 1000;        // …d'une seconde, jamais une boucle permanente
+const HELD_TICKS = 120;     // battements gardés derrière la boîte du pseudo
 
 // Les globaux sont lus au moment de l'appel, jamais capturés à l'import :
 // la page comme un banc d'essai peuvent les fournir après coup.
@@ -343,7 +344,6 @@ export function attachTelemetry(player, video, roomId, options = {}) {
     // « film » manquerait pour toute la séance, d'où la relance depuis tick().
     if (mediaCap?.film) capsFilm = true;
     push('caps', {
-      name: context.name,
       ua: g(() => nav().userAgent), uaBrands: g(() => nav().userAgentData?.brands),
       platform: g(() => nav().userAgentData?.platform) ?? g(() => nav().platform), mobile: g(() => nav().userAgentData?.mobile),
       lang: g(() => nav().language), langs: g(() => [...(nav().languages ?? [nav().language])]),
@@ -382,6 +382,9 @@ export function attachTelemetry(player, video, roomId, options = {}) {
 
   const tick = () => {
     tickCount++;
+    // Rien ne part avant l'inscription : une boîte du pseudo oubliée une demi-heure
+    // remplirait la file, et la purge emporterait `session-start` et `caps`.
+    if (tickCount > HELD_TICKS && g(() => player.held)) return;
     const pos = g(() => player.position());
     const target = g(() => player.target());
     const offset = g(() => player.offset);
@@ -455,7 +458,7 @@ export function attachTelemetry(player, video, roomId, options = {}) {
       fps: elapsed > 0.5 && frames.ever ? Math.round(drawn / elapsed) : undefined,
       skip, miss, raf, ovl,
       pdelay: median(frames.delays.filter(d => Number.isFinite(d)).map(d => +(d * 1000).toFixed(1))),
-      rtt: clock?.best ? Math.round(clock.best.rtt) : undefined, off: clock ? Math.round(clock.offset) : undefined,
+      rtt: clock?.best ? Math.round(clock.best.rtt) : undefined, off: clock?.best ? Math.round(clock.offset) : undefined,
       cok: clock?.ready, samples: clock?.samples?.length,
       off2: clock?.samples?.length ? Math.round(clock.samples[clock.samples.length - 1].offset) : undefined,
       act: g(() => player.activated), blk: g(() => player.activationBlocked), rec: g(() => player.recovering), fail: g(() => player.failure),

@@ -39,3 +39,13 @@ test('le rapport affiche les images sautées, les callbacks manqués et le raf',
   assert.match(out, /overlay gecko affiché 10\/10 ticks/);
   assert.match(out, /images : 22 i\/s réelles/);
 });
+
+test('les battements pris derrière la boîte du pseudo ne faussent pas l\'horloge', t => {
+  const envelope = { t: 1_760_000_000_000, p: 0, sid: 'a'.repeat(16) };
+  const held = ticks(3, () => ({ phase: undefined, rtt: undefined, off: undefined }));
+  const out = report(t, [{ ...envelope, type: 'caps', platform: 'Windows' }, ...held,
+    { ...envelope, type: 'action', act: 'join', value: 'Alex' }, ...ticks(10, i => ({ rtt: 40 + i, off: -900_000 + i }))]);
+  assert.match(out, /rtt min 40 \/ médian 45 \/ max 49 ms · décalage médian -899995 ms · étalement 9 ms/);
+  // Le pseudo n'est connu qu'à l'inscription : l'action `join` le porte.
+  assert.match(out, /participant : Alex · Windows/);
+});

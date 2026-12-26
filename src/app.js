@@ -264,7 +264,9 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
   app.get('/api/rooms/:id', authenticated, (req, res) => {
     const room = hub.get(req.params.id);
     if (!access(req, room)) throw fail(404, 'Room introuvable.');
-    res.json(hub.state(room, { details: !!req.session?.admin }));
+    // The clock of the room's deadlines: with it a newcomer knows where a playing
+    // film is before opening a socket.
+    res.json({ ...hub.state(room, { details: !!req.session?.admin }), serverNow: performance.now() });
   });
   app.delete('/api/rooms/:id', admin, (req, res) => {
     const room = hub.get(req.params.id);

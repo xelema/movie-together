@@ -98,7 +98,7 @@ const attach = (t, overrides = {}, options = {}) => {
   const player = fakePlayer(overrides);
   const telemetry = attachTelemetry(player, video, 'room-1', { context: {
     code: 'ABCD', probe: false, languages: ['fr', 'ko'], movie: player.movie,
-    sync: player.sync, admin: false, name: 'Testeur', enter: 'join' }, ...options });
+    sync: player.sync, admin: false, enter: 'join' }, ...options });
   return { video, player, telemetry };
 };
 
@@ -235,6 +235,27 @@ test('un lot reste sous le budget d’octets d’un POST', async t => {
   assert.ok(posts.length > 1);
   for (const post of posts) assert.ok(JSON.stringify(post.body).length <= 260 * 1024);
   assert.equal(allEvents(posts).filter(event => event.type === 'probe').length, 400);
+  telemetry.dispose();
+});
+
+test('une boîte du pseudo laissée ouverte une heure ne purge pas le début du journal', async t => {
+  const { posts } = stubBrowser(t);
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const clock = { best: null, offset: 0, ready: false, samples: [] };
+  const { player, telemetry } = attach(t, { held: true, memberId: undefined, clock });
+  await settle();
+  t.mock.timers.tick(3600_000);
+  assert.equal(posts.length, 0);
+  Object.assign(player, { held: false, memberId: 'member-1' });
+  t.mock.timers.tick(5000);
+  await settle();
+  const events = allEvents(posts), ticks = events.filter(event => event.type === 'tick').length;
+  assert.equal(events[0].type, 'session-start');
+  assert.ok(events.some(event => event.type === 'caps'));
+  // Une horloge sans mesure ne se dit pas à zéro.
+  assert.ok(events.every(event => event.type !== 'tick' || event.off === undefined));
+  // Le battement reprend avec l'inscription.
+  assert.ok(ticks > 120 && ticks <= 125, `${ticks}`);
   telemetry.dispose();
 });
 

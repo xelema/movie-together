@@ -114,7 +114,7 @@ entière reste sans journal.
 ### Contexte
 
 - `caps` — envoyé une fois à l'attachement : identité du poste et capacités.
-  - `name` (pseudo affiché), `ua`, `uaBrands` (`navigator.userAgentData.brands`),
+  - `ua`, `uaBrands` (`navigator.userAgentData.brands`),
     `mobile`, `platform`, `lang`, `langs`, `tz` (IANA), `tzOffset`.
   - `screen` : `{w, h, aw, ah, depth, orientation}`, `dpr`, `viewport` `{w, h}`.
   - `cores` (`hardwareConcurrency`), `mem` (`deviceMemory`), `touch`, `battery`
@@ -144,13 +144,18 @@ entière reste sans journal.
     `join`, `open`, `create`, `admin` ou `room`).
 - `perms` — état asynchrone des permissions `camera`, `microphone`, `wake-lock`
   (`granted|denied|prompt|unsupported`).
-- `session-start` — entrée dans la séance : `{code, probe, languages, movie,
-  href}`.
-- `session-end` — sortie ou démontage : `{reason, ms}` (durée de la séance).
+- `session-start` : ouverture du lecteur, derrière la boîte du pseudo,
+  `{code, probe, languages, movie, href}`. Rien ne part avant l'inscription : le
+  journal d'un visiteur qui renonce n'est jamais envoyé.
+- `entry` : inscription dans la séance, juste avant l'ouverture du WebSocket,
+  `{phase, ms, ahead}`. `ms` compte depuis la validation du pseudo, `ahead` est
+  l'avance chargée sur la salle, en secondes de film.
+- `session-end` : sortie ou démontage, `{reason, ms}` (durée depuis `session-start`).
 
 ### Battement et état local
 
-- `tick` — toutes les secondes. Champs :
+- `tick` : toutes les secondes, sauf au-delà de deux minutes passées derrière la boîte
+  du pseudo. Champs :
   - lecture : `pos`, `target`, `ahead`, `drift`, `phase`, `epoch`, `wantsPlay`,
     `rs`, `ns`, `paused`, `rate`, `seeking`, `dur`, `vw`, `vh`.
   - tampon : `ranges` (éléments, `video.buffered`), `se` (`video.seekable`),
@@ -260,7 +265,8 @@ entière reste sans journal.
 - `action` — intention de l'utilisateur : `{act, value?, pos, phase, epoch}`
   pour `play`, `pause`, `seek`, `track-audio`, `track-subs`, `volume`, `mute`,
   `fullscreen`, `pip`, `hdr`, `settings`, `join`, `leave`, `nickname`,
-  `invite`. Le plein écran porte en plus `recovery` et `detail` quand le
+  `invite`. La `value` de `join` est le pseudo.
+  Le plein écran porte en plus `recovery` et `detail` quand le
   lecteur a dû solder un état que le navigateur avait quitté sans le lui dire,
   ou quand une promesse du navigateur n'a pas rendu la main : `stale` (élément
   menteur soldé avant la rentrée), `dropped` (sortie subie détectée au

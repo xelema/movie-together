@@ -8,6 +8,8 @@
 const MB = 1024 ** 2;
 const KINDS = ['main', 'audio'];
 const RETRY_AFTER_ERROR_MS = 5000;
+// Film kept ahead of what hls.js last asked for, and how many segments load at once.
+const AHEAD_SECONDS = 300, PARALLEL = 2;
 // A stuck download must not hold a slot, nor a fragment hls.js waits for.
 const FETCH_TIMEOUT_MS = 60_000;
 // Init segments carry sn 'initSegment' and subtitles are tiny: neither is reserved.
@@ -25,7 +27,7 @@ export const fetchBytes = (url, signal) =>
   });
 
 export class Reserve {
-  constructor({ fragments, fetch = fetchBytes, budget, ahead = 300, parallel = 2, now = () => performance.now() }) {
+  constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, parallel = PARALLEL, now = () => performance.now() }) {
     Object.assign(this, { fragments, fetch, budget, ahead, parallel, now });
     this.entries = new Map();
     this.anchors = {};
@@ -62,6 +64,8 @@ export class Reserve {
     this.refill();
     return entry;
   }
+
+  pace({ ahead = AHEAD_SECONDS, parallel = PARALLEL }) { Object.assign(this, { ahead, parallel }); this.refill(); }
 
   // Wraps a load hls.js runs itself: the reserve stays quiet until it lands.
   urgentLoad() {
