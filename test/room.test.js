@@ -26,6 +26,57 @@ test('waits for every participant and schedules a shared future start', () => {
   advance(1000); assert.equal(room.positionAt(), 0.5);
 });
 
+test('a start is announced as late as the slowest link of the room allows', () => {
+  const lead = (...trips) => {
+    const { room, command, report } = setup();
+    command('play'); report('a', { rtt: trips[0] }); report('b', { rtt: trips[1] });
+    assert.equal(room.phase, 'playing');
+    return room.startsAt;
+  };
+  assert.equal(lead(30, 280), 400);
+  assert.equal(lead(280, 30), 400);
+  // Close to the server, the start still leaves the time to reach everyone.
+  assert.equal(lead(0, 4), 250);
+  // The configured delay is the ceiling, and the rule for whoever measures nothing: an older client.
+  assert.equal(lead(30, 2400), 1000);
+  assert.equal(lead(30, undefined), 1000);
+  assert.equal(lead(30, 'fast'), 1000);
+  assert.equal(lead(30, -500), 1000);
+});
+
+test('playing from a pause starts on what members reported during it', () => {
+  const { room, command, report, advance } = setup();
+  report('a', { rtt: 30 }); report('b', { rtt: 30 });
+  const { epoch } = room;
+  assert.equal(command('play').changed, true);
+  assert.equal(room.phase, 'playing');
+  assert.equal(room.startsAt, 250);
+  assert.equal(room.epoch, epoch + 1);
+  assert.equal(room.cause, 'play');
+  // A report still in flight from the pause belongs to the epoch that just ended.
+  assert.equal(report('a', { epoch, ready: false, ackStartsAt: null }).rejected, 'stale-epoch');
+  report('a'); report('b'); advance(1250);
+  // Those from before the pause describe a film that was running: they are void.
+  command('pause'); command('play');
+  assert.equal(room.phase, 'buffering');
+  assert.equal(room.position, 1);
+  report('a'); report('b');
+  assert.equal(room.phase, 'playing');
+});
+
+test('playing from a pause still waits for a member that is silent, not ready or elsewhere', () => {
+  for (const state of [{ ready: false }, { bufferedUntil: 5 }, { position: 30 }]) {
+    const { room, command, report } = setup();
+    report('a'); report('b', state); command('play');
+    assert.equal(room.phase, 'buffering');
+    report('b'); assert.equal(room.phase, 'playing');
+  }
+  const { room, command, report, advance } = setup();
+  report('b'); advance(3000); report('a'); command('play');
+  assert.equal(room.phase, 'buffering');
+  assert.equal(room.memberStatus('b').reason, 'stale-report');
+});
+
 test('low buffer pauses everyone and invalidates old readiness', () => {
   const { room, report, start, advance } = setup();
   start(); advance(2000);
@@ -71,6 +122,18 @@ test('a member that never acknowledges the start still freezes the room', () => 
   command('play'); report('a', { ackStartsAt: null }); report('b', { ackStartsAt: null });
   report('a');
   advance(1600); room.tick();
+  assert.equal(room.phase, 'buffering');
+  assert.equal(room.cause, 'no-ack');
+});
+
+test('a short lead does not shorten the time left to acknowledge the start', () => {
+  const { room, command, report, advance } = setup();
+  command('play'); report('a', { rtt: 30, ackStartsAt: null }); report('b', { rtt: 30, ackStartsAt: null });
+  assert.equal(room.startsAt, 250);
+  report('a');
+  advance(1499); room.tick();
+  assert.equal(room.phase, 'playing');
+  advance(1); room.tick();
   assert.equal(room.phase, 'buffering');
   assert.equal(room.cause, 'no-ack');
 });

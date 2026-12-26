@@ -24,6 +24,14 @@ test('clock calibrates successfully on high-latency transcontinental links (up t
   assert.equal(slow.ready, false);
 });
 
+test('clock names the slowest of the latest round trips', () => {
+  const clock = new Clock();
+  clock.sample(0, 900, 450); clock.sample(1000, 1030, 1015); clock.sample(2000, 2050, 2025); clock.sample(3000, 3040, 3020);
+  assert.equal(clock.worst, 50);
+  clock.sample(4000, 4400, 4200);
+  assert.equal(clock.worst, 400);
+});
+
 test('keeps audio at normal speed and pauses the group for excessive drift', () => {
   const base = {
     activating: false, state: { phase: 'playing', startsAt: 0, position: 10, duration: 100 },
@@ -94,6 +102,20 @@ test('a playing phase before startsAt arms the local start timer once', () => {
   assert.equal(action.scheduleStart, true);
   assert.equal(action.startIn, 1000);
   assert.equal(decide({ ...base, scheduled: 5000 }).scheduleStart, undefined);
+});
+
+test('a start that reaches the member after it was due begins at once', () => {
+  const base = {
+    activating: false, state: { phase: 'playing', startsAt: 5000, position: 0, duration: 100 },
+    clockReady: true, hidden: false, online: true, silent: false,
+    decoded: true, seeking: false, paused: true, currentTime: 0, bufferedStart: 0,
+    target: 0.2, serverNow: 5200, activated: true, scheduled: null,
+  };
+  assert.deepEqual(decide(base), { scheduleStart: true, startIn: 0 });
+  // Nothing restarts an element that began and was paused since, by its viewer or by the player.
+  assert.deepEqual(decide({ ...base, scheduled: 5000 }), {});
+  assert.deepEqual(decide({ ...base, seeking: true }), {});
+  assert.deepEqual(decide({ ...base, activated: false }), {});
 });
 
 test('readiness folds activation, decode, liveness and alignment into one bit', () => {

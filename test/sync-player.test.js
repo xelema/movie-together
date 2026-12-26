@@ -201,6 +201,59 @@ test('a start interrupted by our own pause keeps the activation', async t => {
   assert.ok(!player.activationBlocked);
 });
 
+for (const late of [200, 1000]) test(`a start announced ${late} ms too late begins at once and is acknowledged`, t => {
+  const { video, create } = fakeDom(t);
+  const { player, sent } = create();
+  player.activated = true; video.currentTime = 10;
+  const startsAt = player.serverTime() - late;
+  deliver(player, { epoch: 4, phase: 'playing', position: 10, startsAt, duration: 100 });
+  assert.equal(video.paused, false);
+  const report = sent.find(message => message.type === 'report');
+  assert.equal(report.ready, true);
+  assert.equal(report.ackStartsAt, startsAt);
+});
+
+test('a start due while a bar gesture settles leaves the film to the coming seek', async t => {
+  const { video, create } = fakeDom(t);
+  const { player } = create();
+  player.activated = true;
+  const startsAt = player.serverTime() - 1;
+  player.state = { epoch: 4, phase: 'playing', position: 10, startsAt, duration: 100 };
+  player.scheduled = startsAt;
+  player.seek(60);
+  await player.begin();
+  assert.equal(video.paused, true);
+});
+
+test('a waiting room hears at once that a member has all it needs, and only once', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { video, create } = fakeDom(t);
+  const { player, sent } = create();
+  const reports = () => sent.filter(message => message.type === 'report');
+  let end = 12;
+  video.buffered = { length: 1, start: () => 0, end: () => end };
+  player.activated = true; player.decoded = true;
+  deliver(player, { epoch: 4, phase: 'buffering', position: 10, startsAt: null, duration: 100 });
+  video.seeking = true; player.report();
+  const before = reports().length;
+  // The seek landed, but 8 s of film are not there yet: nothing the room can use.
+  video.seeking = false; video.fire('seeked');
+  end = 16; player.reportSoon();
+  assert.equal(reports().length, before);
+  end = 20; player.reportSoon();
+  assert.equal(reports().length, before + 1);
+  assert.equal(reports().at(-1).ready, true);
+  // The round trip rides along, for the room to size its next start.
+  assert.ok(reports().at(-1).rtt >= 10);
+  // The segments that follow say nothing new.
+  for (end = 24; end < 80; end += 4) player.reportSoon();
+  assert.equal(reports().length, before + 1);
+  // Nor does a seek during playback, where the regular cadence is enough.
+  player.state = { ...player.state, epoch: 5, phase: 'playing', startsAt: player.serverTime() + 1000 };
+  video.fire('seeked');
+  assert.equal(reports().length, before + 1);
+});
+
 test('a refused start still asks for a gesture', async t => {
   const { video, create, activations } = fakeDom(t);
   const { player } = create();

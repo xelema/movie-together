@@ -296,7 +296,7 @@ export const vietnamese = {
   'Buffer de démarrage (s)': 'Buffer khởi động (s)',
   'Réserve de lecture (s)': 'Dự phòng phát (s)',
   'Expiration des rapports (s)': 'Hết hạn báo cáo (s)',
-  'Délai avant le départ (s)': 'Độ trễ trước khi bắt đầu (s)',
+  'Délai maximal avant le départ (s)': 'Độ trễ tối đa trước khi bắt đầu (s)',
   'Cadence des états (ms)': 'Nhịp gửi trạng thái (ms)',
   'Cadence de présence (ms)': 'Nhịp kiểm tra kết nối (ms)',
   'Durée des sessions et séances (h)': 'Thời hạn phiên và buổi xem (h)',

@@ -44,7 +44,7 @@ export function roomTarget(state, serverNow) {
 // One reconcile tick: which local actions keep this member aligned.
 //   pause          freeze the element and mark its events self-caused
 //   seekTo         realign to this media-element position
-//   scheduleStart  arm the start timer, firing in startIn ms
+//   scheduleStart  arm the start timer, firing in startIn ms (0 when the start is already due)
 //   reportUnready  send a forced not-ready report (drift too large)
 //   rate           catch up or fall back by stretching playback briefly
 //   normalizeRate  restore playbackRate to 1
@@ -69,7 +69,9 @@ export function decide({ activating, state, clockReady, hidden, online, silent,
       Object.assign(action, { scheduleStart: true, startIn: Math.max(0, state.startsAt - serverNow) });
     return action;
   }
-  if (paused) return {};
+  // The start reached this member after it was due, because its link has just slowed
+  // down. It begins at once rather than wait for the room to stop for it.
+  if (paused) return activated && !seeking && scheduled !== state.startsAt ? { scheduleStart: true, startIn: 0 } : {};
   // Pour préserver la qualité du film (audio natif sans étirement WSOLA et
   // vidéo à 24 fps sans judder), les petits écarts restent à 1.0x : une
   // dérive sous 1.2 s (1.5 s au démarrage pendant le calage du décodeur)

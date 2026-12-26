@@ -14,11 +14,17 @@ vocabulaire partage.
   - `buffering` : la seance veut jouer (`wantsPlay`) mais attend que tous les
     participants soient prets. Reprend automatiquement, sans action.
   - `playing` : lecture en cours, demarree a `startsAt`.
-- **Epoch** : numero incremente a chaque pause ou seek. Invalide les rapports et
-  commandes emis sur un etat obsolete, sauf `pause` qui reste toujours efficace.
+- **Depart commun** (`startsAt`) : heure serveur a laquelle tous les lecteurs
+  demarrent. Elle est annoncee avec une avance qui suit l'aller-retour reseau le
+  plus lent de la seance. Le reglage `startDelay` en est le plafond, applique
+  tel quel tant qu'un participant ne donne pas sa mesure.
+- **Epoch** : numero incremente a chaque lecture, pause ou seek. Invalide les
+  rapports et commandes emis sur un etat obsolete, sauf `pause` qui reste
+  toujours efficace.
 - **Rapport** (report) : message periodique d'un participant donnant sa
-  position, sa position bufferisee (`bufferedUntil`) et s'il est **pret**
-  (ready : lecteur charge, horloge calibree, pas en seek, pas en erreur).
+  position, sa position bufferisee (`bufferedUntil`), son aller-retour reseau
+  (`rtt`) et s'il est **pret** (ready : lecteur charge, horloge calibree, pas en
+  seek, pas en erreur).
 - **Attente** (waiting) : statut expose par participant. `reason` nomme la
   premiere condition qui bloque (`no-report`, `stale-report`, `not-ready`,
   `low-buffer`, `misaligned`) et `blockers` liste les verrous de disponibilite
@@ -36,6 +42,8 @@ vocabulaire partage.
   reellement decodable.
 - **Freeze** : la seance fige sa position et repasse en `paused` ou `buffering`.
   Tout rapport anterieur est invalide : la preparation recommence a zero.
+  Demander la lecture d'une seance en pause n'est pas un freeze : rien n'a bouge
+  depuis, les rapports recus pendant cette pause restent valables.
 - **Seance instrumentee** (probe) : une seance creee avec le drapeau `probe`.
   Elle n'expire pas et survit aux redemarrages du serveur tant que son film
   reste pret. Elle sert a verifier le fonctionnement sur un appareil reel. Le
