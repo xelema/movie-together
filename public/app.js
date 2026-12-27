@@ -666,7 +666,7 @@ const PREPARE_STEPS = [
   ['Récapitulatif', '요약', 'Tóm tắt'],
 ];
 const prepareDialog = $('prepare-dialog'), prepareDrafts = new Map();
-let prepareId = null;
+let prepareId = null, prepareKey = null;
 // Index -> { kept, name } par kind ; au lancement seuls les index encore
 // présents dans le probe sont envoyés.
 function prepareDraft(movie) {
@@ -693,6 +693,11 @@ function renderPrepare(focus = false) {
   const movie = movies.find(item => item.id === prepareId);
   if (!movie || !prepareDialog.open) return;
   const draft = prepareDraft(movie);
+  // The page polls while a film is prepared. A step that would come out the same is left alone:
+  // rebuilding it would drop the chosen file, the typed name and the focus.
+  const key = JSON.stringify([movie, draft.step, language(), settingsValues.maxSubtitleMb]);
+  if (!focus && key === prepareKey) return;
+  prepareKey = key;
   // A server refresh re-renders the step without erasing an error the
   // administrator has not read yet; a step change does.
   if (focus) showAlert($('prepare-error'), '');
@@ -1100,7 +1105,7 @@ const SETTING_CATEGORIES = { sync: ['Synchronisation', '동기화'], rooms: ['S�
   telemetry: ['Télémétrie', '텔레메트리'] };
 let settingsValues = {};
 const settingInputs = new Map();
-function renderSettings(payload) {
+function renderSettings(payload, { discard = false } = {}) {
   const form = $('settings-form');
   if (!form.childElementCount) {
     for (const [category, [fr, ko]] of Object.entries(SETTING_CATEGORIES)) {
@@ -1120,14 +1125,14 @@ function renderSettings(payload) {
         const row = el('div', undefined, 'setting-row');
         row.append(label, hint);
         group.append(row);
-        settingInputs.set(field.key, { input, hint });
+        settingInputs.set(field.key, { input, hint, shown: '' });
       }
       form.append(group);
     }
     const actions = el('div', undefined, 'dialog-actions');
     const save = el('button', t('Enregistrer', '저장')); save.id = 'settings-save';
     const reset = button(t('Valeurs par défaut', '기본값'), async () => {
-      renderSettings(await api('/api/settings/reset', { method: 'POST', body: {} }));
+      renderSettings(await api('/api/settings/reset', { method: 'POST', body: {} }), { discard: true });
       notice(t('Valeurs par défaut rétablies.', '기본값을 복원했습니다.'));
     }, 'ghost');
     reset.id = 'settings-reset';
@@ -1136,8 +1141,10 @@ function renderSettings(payload) {
   }
   settingsValues = Object.fromEntries(payload.fields.map(field => [field.key, field.value]));
   for (const field of payload.fields) {
-    const { input, hint } = settingInputs.get(field.key);
-    if (document.activeElement !== input) input.value = field.value;
+    const setting = settingInputs.get(field.key), { input, hint } = setting, value = String(field.value);
+    // A value typed but not saved yet survives the polling.
+    if ((discard || input.value === setting.shown) && input.value !== value) input.value = value;
+    setting.shown = value;
     hint.textContent = field.overridden ? t(`défaut : ${field.default}`, `기본값: ${field.default}`, `mặc định: ${field.default}`) : '';
   }
   const fileLabel = $('upload-file-label');
@@ -1147,8 +1154,11 @@ function renderSettings(payload) {
   fileLabel.textContent = fileLabel.dataset[language()] ?? fileLabel.dataset.fr;
 }
 $('settings-form').addEventListener('submit', handle(async () => {
-  const body = Object.fromEntries([...settingInputs].map(([key, { input }]) => [key, Number(input.value)]));
-  renderSettings(await api('/api/settings', { method: 'PATCH', body }));
+  // The server keeps every field it receives as an override: an untouched one sent along
+  // would stop following its deployment default (docs/adr/0001).
+  const body = Object.fromEntries([...settingInputs].map(([key, { input }]) => [key, Number(input.value)])
+    .filter(([key, value]) => value !== settingsValues[key]));
+  renderSettings(await api('/api/settings', { method: 'PATCH', body }), { discard: true });
   notice(t('Réglages enregistrés.', '설정을 저장했습니다.'));
 }));
 // ── Éditeur de timing d'une piste de sous-titres ajoutée ────────────────
@@ -1537,10 +1547,13 @@ async function upload(file, extra = {}) {
     const fingerprint = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await sample.arrayBuffer())), byte => byte.toString(16).padStart(2, '0')).join('');
     let info = pending.find(item => item.name === file.name && item.size === file.size && item.fingerprint === fingerprint && item.movieId === extra.movieId && (item.kind || 'movie') === (extra.kind || 'movie'));
     if (!info) info = await api('/api/uploads', { method: 'POST', body: { name: file.name, size: file.size, fingerprint, ...extra } });
-    let offset = info.offset, retries = 0;
+    let offset = info.offset, retries = 0, lost = false;
     const started = performance.now(), startOffset = offset;
     while (offset < file.size) {
       try {
+        // After a failed block only the server knows how much it kept. Asking is part of the
+        // attempt: a network that is still down costs one more try, not the whole upload.
+        if (lost) { offset = (await api(`/api/uploads/${info.id}`)).offset; lost = false; continue; }
         const response = await fetch(`/api/uploads/${info.id}`, { method: 'PUT', headers: {
           'Content-Type': 'application/octet-stream', 'Upload-Offset': String(offset),
         }, body: file.slice(offset, offset + (info.chunkSize ?? 8 * 1024 ** 2)) });
@@ -1556,10 +1569,11 @@ async function upload(file, extra = {}) {
           rate > 0 ? t(`${formatSize(rate)}/s`, `${formatSize(rate)}/초`, `${formatSize(rate)}/s`) : '',
           left ? t(`encore ${left < 60 ? `${left} s` : runtime(left)}`, `${left < 60 ? `${left}초` : runtime(left)} 남음`, `còn ${left < 60 ? `${left} giây` : runtime(left)}`) : ''].filter(Boolean).join(' · ');
       } catch (error) {
-        if (++retries > 5) throw error;
+        // A closed session or a deleted upload will not come back.
+        if ([401, 404].includes(error.status) || ++retries > 5) throw error;
+        lost = true;
         $('upload-status').textContent = t(`Nouvel essai ${retries}/5…`, `다시 시도 중 ${retries}/5…`, `Thử lại lần ${retries}/5…`);
         await new Promise(resolve => setTimeout(resolve, retries * 1000));
-        offset = (await api(`/api/uploads/${info.id}`)).offset;
       }
     }
     $('upload-status').textContent = label('Analyse du fichier…');
