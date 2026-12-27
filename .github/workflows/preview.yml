@@ -51,10 +51,35 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 25
     steps:
+      # Un lancement manuel n'a pas d'evenement de PR : `github.sha` y designe la branche
+      # du lancement, et la preview servirait main sous le numero de la PR.
+      - name: Trouver le commit de la PR
+        id: target
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number || github.event.inputs.pr }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          case "$PR" in
+            ''|*[!0-9]*) echo "::error::numero de PR attendu (recu : '$PR')"; exit 1 ;;
+          esac
+          if [ -z "$HEAD_SHA" ]; then
+            # Meme garde que la condition du job, qui ne connait pas la PR d'un lancement
+            # manuel : le code d'un fork ne doit jamais tourner sur cette VM.
+            fork=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isCrossRepository --jq .isCrossRepository)
+            if [ "$fork" != false ]; then
+              echo "::error::la PR $PR vient d'un fork : pas de preview"
+              exit 1
+            fi
+            HEAD_SHA=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+          fi
+          echo "sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
       - name: Recuperer le commit de la PR
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ steps.target.outputs.sha }}
           fetch-depth: 1
 
       - name: Calculer le numero de PR

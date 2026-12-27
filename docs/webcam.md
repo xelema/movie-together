@@ -11,6 +11,7 @@ Movie Night propose une fonctionnalité optionnelle de caméra en face-à-face, 
 2. **Flux pair-à-pair direct (P2P)** :
    - Le serveur Movie Night fait uniquement office de relais de signalisation (échange des descriptions SDP `offer`/`answer` et des candidats ICE).
    - Les flux vidéo circulent directement entre les navigateurs des participants via WebRTC, sans consommer de bande passante vidéo sur le serveur.
+   - Certains réseaux mobiles refusent tout lien direct. Un serveur TURN relaie alors les flux : le déclarer dans `WEBRTC_ICE_SERVERS`, dans le `.env` du serveur (modèle dans `.env.example`). Cette liste remplace les serveurs STUN par défaut.
 
 3. **Orientation et géométrie vidéo** :
    - **Flux distant et retour local (effet miroir unifié)** : le flux distant (`#webcam-remote-video`) et le retour caméra local (`#webcam-self-preview`) partagent tous deux la même transformation en miroir (`transform: scaleX(-1)`). Les mouvements et l'orientation sont ainsi parfaitement symétriques et cohérents entre ce que l'on voit de soi-même et ce que l'autre voit.
