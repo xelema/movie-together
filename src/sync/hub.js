@@ -502,16 +502,17 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     record(room, { type: 'superseded', member: ws.memberId });
   };
   const attach = server => server.on('upgrade', (request, socket, head) => {
-    const session = sessionFor(request);
-    const url = new URL(request.url, origin), room = rooms.get(url.searchParams.get('room'));
+    const refuse = status => { socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`); socket.destroy(); };
+    // Nothing catches what this listener throws, and a path such as `//` is not a URL.
+    let url;
+    try { url = new URL(request.url, origin); } catch { return refuse('400 Bad Request'); }
+    if (url.pathname !== '/ws') return refuse('403 Forbidden');
+    const session = sessionFor(request), room = rooms.get(url.searchParams.get('room'));
     // Capacity is per participant: sessions, not sockets. A session may hold a
     // spare socket so a reconnect is not locked out by its dying predecessor.
     const held = room ? [...room.clients].filter(client => client.session === session).length : 0;
     const sessions = room ? countSessions(room) : 0;
     const maxCapacity = room?.webcam ? 2 : settings.get('maxClients');
-    if (url.pathname !== '/ws') {
-      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); socket.destroy(); return;
-    }
     // A rejected upgrade names its failing condition so the journal can say why.
     const refused = !isAllowedOrigin(request.headers.origin, request) ? 'origin'
       : !session ? 'session'
@@ -524,8 +525,10 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       if (room) record(room, { type: 'refused', reason: refused, path: url.pathname + url.search,
         origin: request.headers.origin, ua: request.headers['user-agent'], ip: request.socket.remoteAddress });
       // A browser cannot read a refused upgrade, so a full séance closes with a code the client can show.
-      if (refused === 'capacity') return wss.handleUpgrade(request, socket, head, ws => ws.close(4001, 'capacity'));
-      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); socket.destroy(); return;
+      // That socket lives until the peer answers the close: without a listener, a broken frame
+      // received in between is an unhandled `error` event, fatal to the process.
+      if (refused === 'capacity') return wss.handleUpgrade(request, socket, head, ws => { ws.on('error', () => {}); ws.close(4001, 'capacity'); });
+      return refuse('403 Forbidden');
     }
     wss.handleUpgrade(request, socket, head, ws => {
       const id = randomUUID(); let messages = 0, frames = 0, windowAt = Date.now();

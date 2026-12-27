@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import net from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { WebSocket } from 'ws';
 import { createApplication } from '../src/app.js';
@@ -235,6 +236,54 @@ test('client disconnect during /media sendFile does not log a 500 server error',
   });
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.deepEqual(errors, []);
+});
+
+// A hand-written upgrade: the client libraries refuse to send what these tests need.
+const rawUpgrade = (t, base, target, cookie) => {
+  const { hostname, port } = new URL(base), socket = net.connect(port, hostname);
+  socket.on('error', () => {});
+  t.after(() => socket.destroy());
+  socket.write([`GET ${target} HTTP/1.1`, `Host: ${hostname}`, `Origin: ${ORIGIN}`, 'Connection: Upgrade', 'Upgrade: websocket',
+    'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', ...(cookie ? [`Cookie: ${cookie}`] : []), '', ''].join('\r\n'));
+  return socket;
+};
+const firstLine = socket => new Promise(resolve => socket.once('data', data => resolve(String(data).split('\r\n')[0])));
+
+test('an upgrade whose path is not a URL is refused, not thrown', { timeout: 10_000 }, async t => {
+  const { base, request } = await boot(t);
+  for (const target of ['//', '//[', 'http://[']) assert.equal(await firstLine(rawUpgrade(t, base, target)), 'HTTP/1.1 400 Bad Request', target);
+  assert.equal(await firstLine(rawUpgrade(t, base, '/other')), 'HTTP/1.1 403 Forbidden');
+  assert.equal((await request('/healthz')).status, 200);
+});
+
+test('a broken frame from a guest refused for capacity leaves the server running', { timeout: 10_000 }, async t => {
+  const { base, request, cookie } = await boot(t, { movies: [ready(1)] });
+  const room = await (await request('/api/rooms', { cookie, method: 'POST', body: { movieId: movieId(1), code: 'full-room', webcam: true } })).json();
+  // All three join before any connects: only the socket can refuse the third.
+  const guests = [];
+  for (let n = 0; n < 3; n++) guests.push((await request('/api/join', { method: 'POST', body: { code: room.code } })).headers.get('set-cookie').split(';')[0]);
+  const target = `/ws?room=${room.id}`;
+  for (const guest of guests.slice(0, 2)) assert.match(await firstLine(rawUpgrade(t, base, target, guest)), /101/);
+  const refused = rawUpgrade(t, base, target, guests[2]);
+  assert.match(await firstLine(refused), /101/);
+  // Reserved bits set: invalid without a negotiated extension.
+  refused.write(Buffer.from([0xf1, 0x80, 0, 0, 0, 0]));
+  await new Promise(resolve => refused.once('close', resolve));
+  assert.equal((await request(`/api/rooms/${room.id}`, { cookie })).status, 200);
+});
+
+test('a missing media file answers 404 without the path of the data directory', async t => {
+  const generation = '11111111-2222-4333-8444-555555555555';
+  const movie = { ...ready(1), generation };
+  const { base, request, cookie, dataDir } = await boot(t, { movies: [movie] });
+  const { guest } = await guestOf(t, { request, cookie, base }, movie.id, 'missing-file');
+  await mkdir(path.join(dataDir, 'movies', movie.id, generation), { recursive: true });
+  for (const file of ['segment_0_999999.m4s', 'master.m3u8']) {
+    const response = await request(`/media/${movie.id}/${file}`, { cookie: guest });
+    assert.equal(response.status, 404);
+    assert.match(response.headers.get('content-type'), /json/);
+    assert.deepEqual(await response.json(), { error: 'Média introuvable.' });
+  }
 });
 
 test('deleting rooms purges telemetryFiles and deleting tracks or movies purges timingAnalyses', async t => {
