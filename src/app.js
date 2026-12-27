@@ -731,7 +731,10 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
           ms: Date.now() - started, cache: res.statusCode === 304 }]);
       }
       if (error && !req.aborted && !['ECONNABORTED', 'ECONNRESET', 'EPIPE'].includes(error.code)) {
-        next(error);
+        if (error.status !== 404) return next(error);
+        // The file system's own message carries the full path of the data directory.
+        res.removeHeader('ETag');
+        next(fail(404, 'Média introuvable.'));
       }
     });
   });
@@ -753,7 +756,8 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
         type: 'error', method: req.method, path: req.path,
         status: error.status || 500, error: error.message }]);
     }
-    res.status(error.status || 500).json({ error: error.status ? error.message : 'Erreur serveur. Consulter les journaux.' });
+    // The message of a 5xx is a raw system error, paths included: it stays in the logs.
+    res.status(error.status || 500).type('json').json({ error: error.status < 500 ? error.message : 'Erreur serveur. Consulter les journaux.' });
   });
 
   hub.attach(server);
