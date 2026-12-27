@@ -7,7 +7,7 @@ import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { randomUUID } from 'node:crypto';
 import { createStore } from '../src/storage.js';
 import jschardet from 'jschardet';
-import { run, probeFile, prepareMovie, inspectProbe, codecString, decodeSubtitleText, subtitleFileFormat, addSubtitle, readSubtitleCues, refreshStaleProbes, maxOf, PROBE_SCHEMA } from '../src/media.js';
+import { run, probeFile, prepareMovie, inspectProbe, codecString, decodeSubtitleText, subtitleFileFormat, addSubtitle, readSubtitleCues, refreshStaleProbes, measureDurations, transportMetadata, maxOf, PROBE_SCHEMA } from '../src/media.js';
 import { fileURLToPath } from 'node:url';
 import { defaultTrackNames } from '../public/track-names.js';
 
@@ -138,6 +138,9 @@ test('reads color metadata without guessing or treating Dolby Vision as SDR', ()
   const dv = (profile, compatibilityId) => inspect({ side_data_list: [{ side_data_type: 'DOVI configuration record', dv_profile: profile, dv_bl_signal_compatibility_id: compatibilityId }] });
   assert.equal(dv(5, 0).hdr, true); assert.equal(dv(5, 0).colorTransfer, undefined);
   assert.equal(dv(8, 4).dolbyVision.compatibilityId, 4);
+  // Profile 7, the Ultra HD Blu-ray remuxes, sits on an HDR10 base. Profile 5 has no standard one.
+  assert.equal(transportMetadata(dv(7, 6)).color.transfer, 'smpte2084');
+  assert.equal(transportMetadata(dv(5, 0)).color, undefined);
   for (const rate of [44100, 48000]) {
     const audio = inspectProbe({ streams: [{ codec_type: 'audio', codec_name: 'aac', profile: 'LC', channels: 2, sample_rate: String(rate) }] }).audio[0];
     assert.equal(audio.copy, true); assert.equal(audio.sampleRate, rate);
@@ -290,6 +293,9 @@ test('codecString decodes the RFC 6381 form from a configuration record', () => 
   assert.equal(codecString(moov(box('hvcC', hvcC10))), 'hvc1.2.4.L63.90');
   const avcC = Buffer.from([1, 0x64, 0x00, 0x28]);
   assert.equal(codecString(moov(box('avcC', avcC))), 'avc1.640028');
+  // vpcC is a full box: version and flags first, then profile 0, level 3.1, 8 bits.
+  const vpcC = Buffer.from([1, 0, 0, 0, 0, 31, 0x82, 2, 2, 2, 0, 0]);
+  assert.equal(codecString(moov(box('vpcC', vpcC))), 'vp09.00.31.08');
   assert.equal(codecString(Buffer.alloc(64)), '');
 });
 
@@ -426,6 +432,32 @@ test('text and PGS tracks share the film clock when the source does not start at
   assert.deepEqual(english.map(cue => [cue.start, cue.end]), [[26.319, 28.946], [29.03, 31.157], [31.24, 32.742]]);
   // The extracted bitmaps weigh on the disk and nobody is served them.
   assert.deepEqual((await readdir(prepared)).filter(file => file.endsWith('.sup')), []);
+});
+
+test('the stored duration is the end every viewer can load, not the end of the container', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'movie-night-end-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = createStore(root), movie = { id: randomUUID(), title: 'End', status: 'uploaded' }; store.save(movie);
+  const directory = store.directory(movie.id), source = path.join(directory, 'source');
+  await writeFile(path.join(directory, 'late.srt'), '1\n00:00:01,000 --> 00:00:09,000\nEncore là.\n');
+  const sine = seconds => ['-f', 'lavfi', '-t', String(seconds), '-i', 'sine=frequency=440:sample_rate=48000'];
+  await run(process.env.FFMPEG_PATH || 'ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-t', '3', '-i', 'testsrc2=size=128x72:rate=24',
+    ...sine(7), ...sine(5), '-i', path.join(directory, 'late.srt'), '-map', '0', '-map', '1', '-map', '2', '-map', '3',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-c:s', 'srt', '-f', 'matroska', source]);
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.15, `${actual} loin de ${expected}`);
+  // Two tracks kept: whoever listens to the shorter one has nothing past five seconds.
+  const both = await prepareMovie(store, movie, [1, 2], [3]);
+  assert.ok(movie.probe.duration > 8.9); near(both.duration, 5);
+  // The video outlasts the only track kept, or no track is left to outlast it.
+  near((await prepareMovie(store, movie, [1], [])).duration, 7);
+  // A film prepared by an older version is corrected once. One whose files are gone stays as it was.
+  const old = Object.assign(movie, both, { status: 'ready', duration: 9, durationMeasured: undefined });
+  const lost = { id: randomUUID(), title: 'Lost', status: 'ready', duration: 9, generation: randomUUID(), renditions: both.renditions };
+  store.save(old); store.save(lost);
+  t.mock.method(console, 'warn', () => {});
+  await measureDurations(store);
+  near(old.duration, 5); assert.equal(lost.duration, 9);
+  assert.equal(createStore(root).movies.get(movie.id).duration, old.duration);
 });
 
 test('a progress callback that throws fails the run instead of crashing the process', { timeout: 10_000 }, async () => {

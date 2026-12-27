@@ -97,6 +97,15 @@ test('reports are not stacked behind a socket that is not draining', t => {
   assert.deepEqual(reports(), [0, 1]);
 });
 
+test('a track that outlasts the film is reported up to the end of the film', t => {
+  const { create } = fakeDom(t);
+  const { player, sent } = create();
+  // The element holds 100 s. The room refuses a report far past its own duration.
+  player.state = { epoch: 1, phase: 'paused', position: 0, startsAt: null, duration: 90 };
+  player.report();
+  assert.equal(sent.find(message => message.type === 'report').bufferedUntil, 90);
+});
+
 test('a progress-bar drag sends one seek per gesture and one per epoch', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const { create } = fakeDom(t);

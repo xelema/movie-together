@@ -64,7 +64,7 @@ const ACCOUNT_LANGUAGES = { 'fr-ko': ['fr', 'ko'], 'fr-vi': ['fr', 'vi'] };
 const scryptAsync = promisify(scrypt);
 const MAX_SESSIONS = 2000;
 const TELEMETRY_WINDOW_MS = 60_000, TELEMETRY_REQUESTS = 60, TELEMETRY_BYTES = 8 * 1024 ** 2;
-export function createApplication({ dataDir = path.join(ROOT, 'data'), password, passwords,
+export function createApplication({ dataDir = path.join(ROOT, 'data'), store = createStore(dataDir), password, passwords,
   origin = 'http://localhost:3000', secure = false, trustProxy = false, env = process.env,
   voiceService = null, voiceTiming, maxSessions = MAX_SESSIONS } = {}) {
   const accounts = passwords ?? { 'fr-ko': password };
@@ -79,7 +79,6 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), password,
   if (secure && !origin.startsWith('https://')) throw new Error('APP_ORIGIN doit utiliser HTTPS en production.');
   const app = express();
   const server = createServer(app);
-  const store = createStore(dataDir);
   const sessions = new Map();
   app.disable('x-powered-by');
   if (trustProxy) app.set('trust proxy', 1);

@@ -193,6 +193,17 @@ test('near the end, readiness only requires the remaining movie', () => {
   assert.equal(room.position, 120); assert.equal(room.phase, 'paused');
 });
 
+test('a film buffered whole reaches its end when the browser rounds that end down', () => {
+  const { room, command, report, advance } = setup();
+  const all = { bufferedUntil: 119.999999 };
+  command('seek', 118); command('play');
+  report('a', all); report('b', all);
+  assert.equal(room.phase, 'playing');
+  report('a', all); report('b', all);
+  advance(3000); room.tick();
+  assert.equal(room.cause, 'end'); assert.equal(room.position, 120);
+});
+
 test('a pause from a slightly outdated participant still stops the group', () => {
   const { room, start } = setup(); start();
   room.command('b', { epoch: room.epoch - 1, type: 'pause' });

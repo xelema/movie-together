@@ -119,6 +119,9 @@ function keyframeSlot(samples) {
   return null;
 }
 
+// Où finit la dernière image ou le dernier son d'un segment, en ticks.
+export const segmentEnd = buf => fragmentSamples(buf).reduce((end, sample) => Math.max(end, sample.pts + sample.dur), 0);
+
 export function scanSegment(buf) {
   const samples = fragmentSamples(buf);
   const collisions = collisionsOf(samples), hole = !!keyframeSlot(samples);

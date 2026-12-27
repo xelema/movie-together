@@ -439,7 +439,7 @@ automatiquement les clients — à la prochaine revalidation ils reçoivent un
 ## Tampon et réserve de la salle
 
 La salle ne démarre que si chaque membre a `minBuffer` secondes (8 par défaut)
-tamponnées devant la position commune. Deux situations peuvent rendre cette
+tamponnées devant la position commune. Trois situations peuvent rendre cette
 réserve impossible à atteindre, alors que le lecteur, lui, s'estime servi.
 Membre et salle s'attendent alors jusqu'au rechargement de la page.
 
@@ -460,6 +460,16 @@ lecture se joue d'un seul tenant. `bufferEnd` y mesure la réserve. Le membre en
 pause se cale au début de cette plage, et il rapporte ce début comme
 `bufferedStart`, que la salle accepte déjà comme position alignée (même
 tolérance qu'en tête de film).
+
+**Fin du film hors d'atteinte.** Près de la fin, la réserve demandée s'arrête à la
+durée du film. La durée du conteneur compte aussi les sous-titres et les pistes
+écartées, donc elle peut dépasser ce que les spectateurs chargent. La salle
+s'arrêtait alors pour de bon quelques secondes avant la fin. `preparedDuration`
+(`src/media.js`) mesure la fin dans les derniers segments : celle de la vidéo, ou
+de la piste audio la plus courte si elle va plus loin. Les films préparés avant
+cette mesure sont corrigés au démarrage du serveur. Les navigateurs arrondissent
+à la microseconde la fin de ce qu'ils tiennent, la salle accepte donc 50 ms de
+moins (`END_SLACK`, `src/sync/room.js`).
 
 ## Départ commun
 
