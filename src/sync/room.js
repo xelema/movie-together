@@ -15,6 +15,10 @@ export const cleanText = value => String(value).replace(/[\u0000-\u001f\u007f-\u
 const ALIGNMENT = 0.1;
 const HEAD_GAP = 0.25;
 
+// A browser rounds the end of what it holds: a film buffered whole can read a few
+// microseconds short of its duration, and the room would wait for them forever.
+const END_SLACK = 0.05;
+
 // A common start is announced this long ahead at the very least, in milliseconds,
 // and this much later than the slowest round trip of the room.
 const MIN_LEAD = 250;
@@ -49,12 +53,15 @@ export class Room {
     return Math.min(this.duration ?? Infinity, this.position + elapsed);
   }
 
+  // How far a member must be buffered: the reserve, or the end of the film.
+  required(position, reserve) { return Math.min((this.duration ?? Infinity) - END_SLACK, position + reserve); }
+
   // A report is healthy when it is fresh, self-declared ready, and buffered past
   // the reserve the current phase requires. One definition, shared by tick() and memberStatus().
   healthy(report, reserve, position, time) {
     return report && report.ready &&
       time - report.receivedAt < this.reportTimeout &&
-      report.bufferedUntil >= Math.min(this.duration ?? Infinity, position + reserve);
+      report.bufferedUntil >= this.required(position, reserve);
   }
 
   // Shared by the start gate in tick() and by the display in memberStatus(): one
@@ -82,13 +89,13 @@ export class Room {
     const waiting = !this.healthy(report, reserve, position, time) ||
       (this.wantsPlay && this.phase !== 'playing' && !aligned);
     const fresh = report && time - report.receivedAt < this.reportTimeout;
-    const buffered = report && report.bufferedUntil >= Math.min(this.duration ?? Infinity, position + reserve);
+    const buffered = report && report.bufferedUntil >= this.required(position, reserve);
     const reason = !waiting ? null : !report ? 'no-report' : !fresh ? 'stale-report'
       : !report.ready ? 'not-ready' : !buffered ? 'low-buffer' : 'misaligned';
     // Seconds of buffer ahead of the shared position vs what the room requires.
     return { waiting, reason, blockers: report?.blockers ?? [], failure: report?.failure ?? null,
       buffered: report ? report.bufferedUntil - position : 0,
-      needed: Math.min(this.duration ?? Infinity, position + reserve) - position };
+      needed: this.required(position, reserve) - position };
   }
 
   // How long before a common start it is announced: every member must have received

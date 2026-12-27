@@ -8,7 +8,7 @@ import { defaultTrackNames } from '../public/track-names.js';
 import { TEXT_SUBTITLE_CODECS, OCR_SUBTITLE_CODECS, SUBTITLE_DEMUXERS } from '../public/subtitle-formats.js';
 import { parseVtt, serializeVtt } from '../public/subtitle-timing.js';
 import { ocrSubtitleTrack } from './pgs-ocr.js';
-import { scanSegment, repairFile, repairSeams } from './hls-pts.js';
+import { scanSegment, segmentEnd, repairFile, repairSeams } from './hls-pts.js';
 
 export function run(binary, args, { timeout = 48 * 3600_000, cwd, onProgress, includeStderr = false } = {}) {
   return new Promise((resolve, reject) => {
@@ -164,7 +164,8 @@ function language(value) { return /^[a-z]{2,3}(-[A-Za-z0-9]+)?$/.test(value) ? v
 // The container repeats the source colour because a tagged stream VUI wins anyway: the decode
 // matrix then always equals color.matrix, whether the decoder read it from the VUI or the box.
 export function transportMetadata(video) {
-  const doviBase = { 1: 'smpte2084', 2: 'bt709', 4: 'arib-std-b67' }[video.dolbyVision?.compatibilityId];
+  // 6 is the HDR10 base of an Ultra HD Blu-ray, the profile 7 of the remuxes.
+  const doviBase = { 1: 'smpte2084', 2: 'bt709', 4: 'arib-std-b67', 6: 'smpte2084' }[video.dolbyVision?.compatibilityId];
   const args = video.codec === 'hevc' ? ['-tag:v:0', 'hvc1'] : [];
   // Dolby Vision without a standard base layer is not decodable as HDR10, HLG or SDR: leave it native.
   if (video.dolbyVision && !doviBase) return { args, color: undefined,
@@ -212,7 +213,8 @@ export function codecString(bytes) {
     const avcC = found('avcC');
     if (avcC > 0 && bytes[avcC] === 1) return `avc1.${hex(avcC + 1, 3).toUpperCase()}`;
     const vpcC = found('vpcC');
-    if (vpcC > 0) return `vp09.${String(bytes[vpcC]).padStart(2, '0')}.${String(bytes[vpcC + 1]).padStart(2, '0')}.${String(bytes[vpcC + 2] >> 4).padStart(2, '0')}`;
+    // A full box: its version and flags take four bytes before the profile, the level and the depth.
+    if (vpcC > 0) return `vp09.${[bytes[vpcC + 4], bytes[vpcC + 5], bytes[vpcC + 6] >> 4].map(value => String(value).padStart(2, '0')).join('.')}`;
     const av1C = found('av1C');
     if (av1C > 0 && bytes[av1C] & 0x80) {
       const depth = bytes[av1C + 2] & 0x40 ? (bytes[av1C + 2] & 0x20 ? 12 : 10) : 8;
@@ -366,6 +368,36 @@ export function assessBufferRisk(segmentBytes, durations) {
     maxSegmentMb, p90SegmentMb: mb(sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.9) - 1)]),
     gopSeconds: gops.length ? Math.round(gops[Math.floor(gops.length / 2)] * 100) / 100 : null,
     segments: sorted.length };
+}
+
+// Where the film ends for every viewer, on the room's clock. The container's duration also counts
+// subtitles and tracks left out, and a room stops for good when it waits for a buffer up to an end
+// nobody can load. A viewer holds the video and one audio track: the shortest one decides, unless
+// the video outlasts it.
+export async function preparedDuration(directory, { audio = [], renditions: [video, ...others] }) {
+  const files = (await readdir(directory)).sort();
+  const end = async stream => {
+    const last = files.findLast(file => file.startsWith(`segment_${stream}_`) && file.endsWith('.m4s'));
+    if (!last) return 0;
+    const { timescale } = scanSegment(await readFile(path.join(directory, `init_${stream}.mp4`)));
+    return segmentEnd(await readFile(path.join(directory, last))) / timescale;
+  };
+  const tracks = await Promise.all(audio.map((track, index) => end(1 + others.length + index)));
+  const duration = Math.max(await end(video.streamIndex), tracks.length ? Math.min(...tracks) : 0) - video.timelineOffset;
+  if (!(duration > 0)) throw new Error('Version préparée illisible.');
+  return duration;
+}
+
+// Films prepared before the end was measured keep the container's duration: correct it once, at boot.
+export async function measureDurations(store) {
+  for (const movie of store.movies.values()) {
+    if (movie.status !== 'ready' || movie.durationMeasured || !movie.renditions?.length) continue;
+    try {
+      movie.duration = await preparedDuration(path.join(store.directory(movie.id), movie.generation), movie);
+      movie.durationMeasured = true;
+      store.save(movie);
+    } catch (error) { console.warn(`[movie ${movie.id.slice(0, 8)}] durée non mesurée : ${error.message}`); }
+  }
 }
 
 export async function prepareMovie(store, movie, audioIndices, subtitleIndices, options = {}) {
@@ -537,7 +569,7 @@ export async function prepareMovie(store, movie, audioIndices, subtitleIndices, 
   }
   // Consumed external files become flagged prepared subtitles; the source files are no longer needed.
   for (const track of consumedExternal) await unlink(path.join(store.directory(movie.id), track.filename)).catch(() => {});
-  return { generation, audio: preparedAudio, subtitles, renditions, duration: movie.probe.duration, preparedBytes: bytes,
+  return { generation, audio: preparedAudio, subtitles, renditions, duration: await preparedDuration(directory, { audio, renditions }), durationMeasured: true, preparedBytes: bytes,
     externalTracks: external.filter(track => track.kind !== 'subtitle'),
     maxSegmentSeconds: maxOf(durations),
     maxSegmentBytes: videoSegments.length ? maxOf(videoSegments) : null,

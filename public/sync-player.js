@@ -714,7 +714,8 @@ export class SyncPlayer {
     const ready = force !== false && !blockers.length;
     // An event-forced report with every gate green means the element itself stalled.
     if (force === false && !blockers.length) blockers = ['stalled'];
-    const bufferedUntil = Math.max(position, bufferEnd(this.video) - this.offset);
+    // This viewer's audio track can outlast the film the room shares: the rest is not its concern.
+    const bufferedUntil = Math.max(position, Math.min(this.state.duration ?? Infinity, bufferEnd(this.video) - this.offset));
     const complete = ready && bufferedUntil >= Math.min(this.state.duration ?? Infinity, this.target() + this.sync.minBuffer);
     if (complete && this.sparing) { this.sparing = false; this.tuneBuffer(); }
     if (soon && (!complete || this.completeEpoch === this.state.epoch)) return;
