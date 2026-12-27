@@ -88,11 +88,12 @@ export function parseDisplaySets(buffer) {
         let cursor = start + 11;
         for (let n = 0; n < count; n++) {
           if (cursor + 8 > end) break;
-          const objectId = buffer.readUInt16BE(cursor), windowId = buffer[cursor + 2], cropped = buffer[cursor + 3];
+          const objectId = buffer.readUInt16BE(cursor), windowId = buffer[cursor + 2], flags = buffer[cursor + 3];
           const x = buffer.readUInt16BE(cursor + 4), y = buffer.readUInt16BE(cursor + 6);
           let crop = null;
           cursor += 8;
-          if (cropped) {
+          // 0x80 announces a crop. 0x40 only marks a forced caption, with no crop bytes behind it.
+          if (flags & 0x80) {
             if (cursor + 8 > end) break;
             crop = { x: buffer.readUInt16BE(cursor), y: buffer.readUInt16BE(cursor + 2),
               width: buffer.readUInt16BE(cursor + 4), height: buffer.readUInt16BE(cursor + 6) };
