@@ -100,6 +100,24 @@ test('a failing metadata save never leaks the heavy job lock', async t => {
   await settled(request, cookie, movieId(3), 'probing');
 });
 
+test('a restart during a new preparation keeps the previous version playable', async t => {
+  const generation = '11111111-2222-4333-8444-555555555555';
+  const interrupted = n => ({ ...ready(n), status: 'processing', generation, progress: { stage: 'packaging', percent: 40 } });
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'movie-night-restart-'));
+  await mkdir(path.join(dataDir, 'movies', movieId(1), generation), { recursive: true });
+  await mkdir(path.join(dataDir, 'movies', movieId(2)), { recursive: true });
+  for (const n of [1, 2]) await writeFile(path.join(dataDir, 'movies', movieId(n), 'movie.json'), JSON.stringify(interrupted(n)));
+  await writeFile(path.join(dataDir, 'rooms.json'), JSON.stringify([{ code: 'probe-room', movieId: movieId(1), probe: true }]));
+  const next = createApplication({ dataDir, password: PASSWORD, origin: ORIGIN, env: {} });
+  t.after(async () => { await next.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const [kept, lost] = [1, 2].map(n => next.store.movies.get(movieId(n)));
+  assert.equal(kept.status, 'ready'); assert.equal(kept.progress, undefined);
+  assert.equal(kept.error, 'Import interrompu. Relancer la préparation.');
+  assert.ok(next.hub.findByCode('probe-room'), 'its probe room comes back');
+  // Nothing was ever prepared, or its files are gone: there is nothing to play.
+  assert.equal(lost.status, 'failed'); assert.equal(lost.progress, undefined);
+});
+
 test('the large json parser only runs on its two routes, after their guard, and never inflates', async t => {
   const app = await boot(t, { movies: [ready(1)] });
   const { request, cookie } = app;

@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import path from 'node:path';
 
 export function createStore(root) {
@@ -10,7 +10,10 @@ export function createStore(root) {
     try {
       const movie = JSON.parse(readFileSync(metadata, 'utf8'));
       if (['processing', 'probing'].includes(movie.status)) {
-        movie.status = 'failed'; movie.error = 'Import interrompu. Relancer la préparation.';
+        // Like a preparation that fails, one cut by a restart leaves the previous generation playable.
+        movie.status = movie.generation && existsSync(path.join(root, 'movies', id, movie.generation)) ? 'ready' : 'failed';
+        movie.error = 'Import interrompu. Relancer la préparation.';
+        delete movie.progress;
       }
       movies.set(id, movie);
     } catch (error) {

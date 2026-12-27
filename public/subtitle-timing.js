@@ -18,6 +18,9 @@ export function formatTimestamp(seconds) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(millis % 1000).padStart(3, '0')}`;
 }
 
+// En dessous d'un centième de seconde une réplique ne s'affiche jamais.
+const visible = cue => cue.end - cue.start >= 0.01;
+
 // Une cue garde ses réglages verbatim (position, align…) : retimer ne doit pas
 // aplatir la mise en page qu'une conversion ASS a pu produire.
 export function parseVtt(text) {
@@ -34,7 +37,9 @@ export function parseVtt(text) {
     const [from, to = ''] = lines[timing].split('-->');
     const start = parseTime(from), [endPart, ...settings] = to.trim().split(/\s+/);
     const end = parseTime(endPart);
-    if (start === null || end === null) continue;
+    // Écartée dès la lecture, piste et copie d'origine comprises : retirée au seul
+    // enregistrement, elle décalerait les deux listes et l'origine deviendrait inconnue.
+    if (start === null || end === null || !visible({ start, end })) continue;
     cues.push({ start, end, text: lines.slice(timing + 1).join('\n'),
       ...(settings.length ? { settings: settings.join(' ') } : {}) });
   }
@@ -97,6 +102,6 @@ export function clampCues(cues, duration) {
       const end = Number.isFinite(duration) && cue.end > duration && start < duration ? duration : cue.end;
       return { ...cue, start, end };
     })
-    .filter(cue => cue.end - cue.start >= 0.01)
+    .filter(visible)
     .sort((a, b) => a.start - b.start);
 }
