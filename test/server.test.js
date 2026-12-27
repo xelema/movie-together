@@ -828,15 +828,26 @@ test('subtitle cue timing is read and rewritten in place', async t => {
     [undefined, 400],
     [{ cues: 'nope' }, 400],
     [{ cues: [{ start: 'x', end: 3, text: 'a' }] }, 400],
-    [{ cues: [{ start: 5, end: 2, text: 'a' }] }, 400],
     [{ cues: [{ start: -1, end: 2, text: 'a' }] }, 400],
-    [{ cues: [{ start: 500, end: 501, text: 'a' }] }, 400],
-    [{ cues: [{ start: 1, end: 2, text: 'x'.repeat(501) }] }, 400],
+    [{ cues: [{ start: 1, end: null, text: 'a' }] }, 400],
+    [{ cues: [{ start: 1, end: 2, text: 3 }] }, 400],
     [{ cues: shifted }, 200],
   ]) {
     const response = await request(cuesUrl, { cookie, method: 'PUT', body });
     assert.equal(response.status, status, JSON.stringify(body ?? null).slice(0, 60));
   }
+  // Une piste prévue pour un montage plus long s'enregistre telle que l'éditeur l'a lue :
+  // réplique loin après la fin, réplique très longue, réplique sans durée.
+  const oddId = 'abababab-cdcd-cdcd-cdcd-efefefefefef', oddUrl = `/api/movies/${movieId}/subtitles/${oddId}/cues`;
+  const long = 'x'.repeat(900), oddVtt = `WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n${long}\n\n00:00:05.000 --> 00:00:05.000\nVide.\n\n00:02:20.000 --> 00:02:22.000\nTrop tard.\n`;
+  for (const name of [`sub_${oddId}.vtt`, `sub_${oddId}.original.vtt`]) await writeFile(path.join(directory, name), oddVtt);
+  const timed = instance.store.movies.get(movieId);
+  timed.subtitles.push({ id: oddId, label: 'Longue', language: 'en', filename: `sub_${oddId}.vtt`, external: true });
+  const odd = await (await request(oddUrl, { cookie })).json();
+  assert.equal((await request(oddUrl, { cookie, method: 'PUT', body: { cues: odd.cues } })).status, 200);
+  const kept = await (await request(oddUrl, { cookie })).json();
+  assert.deepEqual(kept.cues, [{ start: 1, end: 3, text: long }, { start: 140, end: 142, text: 'Trop tard.' }]);
+  assert.deepEqual([kept.shift.origin, kept.shift.shiftMs, kept.shift.uniform], [true, 0, true]);
   // Les deux fichiers (base + copie par rendition) ont été réécrits, et la
   // copie garde son en-tête X-TIMESTAMP-MAP propre.
   const base_vtt = await readFile(path.join(directory, filename), 'utf8');

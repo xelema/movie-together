@@ -18,6 +18,11 @@ Court format.\n`);
   ]);
 });
 
+test('parseVtt leaves out lines too short to ever show', () => {
+  assert.deepEqual(parseVtt('WEBVTT\n\n00:01.000 --> 00:01.000\nVide.\n\n00:02.000 --> 00:01.500\nÀ rebours.\n\n00:03.000 --> 00:04.000\nVisible.\n')
+    .map(cue => cue.text), ['Visible.']);
+});
+
 test('parseVtt ignores headers, NOTE blocks and cleans X-TIMESTAMP-MAP', () => {
   const cues = parseVtt(`WEBVTT
 X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:126000

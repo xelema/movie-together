@@ -503,7 +503,9 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
           if (Date.now() - lastProgress > 1000) { store.save(movie); lastProgress = Date.now(); }
         },
       }));
-      movie.status = 'ready';
+      movie.status = 'ready'; delete movie.progress;
+      // On disk before the old files go: a restart in between must find the new generation.
+      store.save(movie);
       const keptTracks = new Set((movie.subtitles ?? []).map(track => `${movie.id}:${track.id}`));
       for (const key of timingAnalyses.keys()) {
         if (key.startsWith(`${movie.id}:`) && !keptTracks.has(key)) timingAnalyses.delete(key);
@@ -610,11 +612,12 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     if (movie.status !== 'ready' || jobs.heavyBusy()) throw fail(409, 'Film indisponible.');
     const track = timingTrack(movie, req.params.track);
     const cues = req.body.cues;
-    const valid = Array.isArray(cues) && cues.length <= 5000 && cues.every(cue =>
+    // Only malformed data is refused. A real file can hold thousands of lines, long ones, or some
+    // past the end of the film: the editor sends them back as it read them. The body limit bounds the rest.
+    const valid = Array.isArray(cues) && cues.every(cue =>
       cue && typeof cue === 'object' &&
-      Number.isFinite(cue.start) && Number.isFinite(cue.end) &&
-      cue.start >= 0 && cue.end > cue.start && cue.start <= movie.duration + 60 &&
-      typeof cue.text === 'string' && cue.text.length <= 500 &&
+      Number.isFinite(cue.start) && Number.isFinite(cue.end) && cue.start >= 0 &&
+      typeof cue.text === 'string' &&
       (cue.settings === undefined || (typeof cue.settings === 'string' && cue.settings.length <= 200)));
     if (!valid) throw fail(400, 'Timing de sous-titres invalide.');
     const release = jobs.claimEdit(movie);
