@@ -17,6 +17,7 @@ services:
       LOW_BUFFER_SECONDS: ${LOW_BUFFER_SECONDS:-5}
       ENCODE_THREADS: ${ENCODE_THREADS:-2}
       LOG_MEDIA: ${LOG_MEDIA:-0}
+      WEBRTC_ICE_SERVERS: ${WEBRTC_ICE_SERVERS:-}
     volumes:
       - ${MEDIA_DIR:-movie-data}:/data
     cpus: '1.5'

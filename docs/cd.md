@@ -131,6 +131,8 @@ créée si elle manque et recréée si elle tourne sans token DuckDNS.
 ### Cycle de vie
 
 - `opened`, `synchronize`, `reopened` : reconstruction de l'image de la PR et redéploiement.
+- Lancement manuel (`workflow_dispatch`) avec un numéro de PR : déploie le dernier commit de
+  cette PR, quelle que soit la branche du lancement. Une PR venue d'un fork est refusée.
 - `closed` : suppression des conteneurs, démontage de l'overlay, suppression de l'état et
   des images de la PR.
 - Chaque nuit : `deploy/preview/cleanup.sh` supprime les previews dont la PR n'est plus
