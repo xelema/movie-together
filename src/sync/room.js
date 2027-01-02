@@ -86,7 +86,7 @@ export class Room {
   // out, a second early. An older page stops by itself as soon as it is cut off.
   coasting(member, position, time) {
     const { report } = member;
-    return member.v2 && this.phase === 'playing' && time - report.receivedAt < this.outageMax &&
+    return member.v2 && this.phase === 'playing' && !!report?.ready && time - report.receivedAt < this.outageMax &&
       (report.coverUntil ?? report.bufferedUntil) >= this.required(position, 1);
   }
 
@@ -107,8 +107,10 @@ export class Room {
       member.steadyAt ??= time;
       if (time - member.steadyAt >= SETTLED_MS) member.catching = false;
     }
-    const connected = [...this.members.values()].filter(member => member.connected);
-    if (connected.length && connected.every(member => member.catching)) for (const member of connected) member.catching = false;
+    // Somebody whose place is kept and whose film goes on still stands for the room.
+    const stands = member => !member.catching && (member.connected || this.phase !== 'playing' || this.coasting(member, position, time));
+    const all = [...this.members.values()];
+    if (!all.some(stands)) for (const member of all) if (member.connected) member.catching = false;
   }
   letCatchUp(member) { Object.assign(member, { catching: true, steadyAt: null }); }
 
@@ -178,10 +180,14 @@ export class Room {
   }
 
   // `v2`: a page that knows how to come back to its seat and to catch up by itself.
-  join(id, { v2 = false } = {}) {
+  // `from`: where the page it replaces had left the film, for a viewer that was alone.
+  join(id, { v2 = false, from = null } = {}) {
+    const alone = from !== null && !this.watched();
     if (this.members.has(id)) throw new Error('Participant already joined');
-    this.members.set(id, { sequence: -1, report: null, v2, connected: true, catching: false, steadyAt: null, switchingAt: null, lastPosition: null, heardAt: this.now() });
+    this.members.set(id, { sequence: -1, report: null, v2, connected: true, catching: false, steadyAt: null, switchingAt: null, lastPosition: null, heardAt: this.now(), returning: false });
+    this.abandoned = false;
     this.freeze('join', [{ id, waiting: true, reason: 'join', blockers: [], failure: null }]);
+    if (alone) this.position = Math.min(this.position, from);
     return { snapshot: this.snapshot(), changed: true };
   }
 
@@ -189,18 +195,28 @@ export class Room {
   // its reports from zero again.
   // `at`: where its picture is now. It only matters when the film had nobody left to watch it.
   resume(id, at) {
-    const member = this.requireMember(id);
-    Object.assign(member, { sequence: -1, connected: true, heardAt: this.now() });
-    const position = Number.isFinite(at) ? at : member.lastPosition;
-    if (this.abandoned && this.phase !== 'playing' && position !== null) {
+    const member = this.requireMember(id), alone = !this.watched();
+    Object.assign(member, { sequence: -1, connected: true, heardAt: this.now(), returning: true });
+    // Nobody was watching: the film did not go on for anybody, whether the room has stopped
+    // since or still believed in what this member said it held.
+    const position = Number.isFinite(at) ? at : this.abandoned ? member.lastPosition : null;
+    if (position !== null && (this.abandoned || (alone && this.phase === 'playing' && this.positionAt() - position > IN_STEP))) {
       this.freeze('resume');
       this.position = Math.max(0, Math.min(this.position, position));
+      member.returning = false;
     }
     this.abandoned = false;
   }
+  watched() { return [...this.members.values()].some(member => member.connected); }
 
   // Its connection is gone, its seat is kept.
-  absent(id) { this.requireMember(id).connected = false; return this.tick(); }
+  // `aside`: the same person still watches in another tab, nobody waits for this one.
+  absent(id, { aside = false } = {}) {
+    const member = this.requireMember(id);
+    member.connected = false;
+    if (aside) this.letCatchUp(member);
+    return this.tick();
+  }
 
   // The room goes on without somebody it was waiting for, who catches up later. Only if
   // somebody else is there and ready: it would otherwise play to nobody.
@@ -239,6 +255,7 @@ export class Room {
     if (!Number.isFinite(duration) || duration <= 0) throw new RangeError('Invalid duration');
     this.wantsPlay = false;
     this.freeze('load');
+    this.abandoned = false;
     this.duration = duration;
     this.position = 0;
     return { snapshot: this.snapshot(), changed: true };
@@ -247,6 +264,7 @@ export class Room {
   command(id, { epoch, type, position, member }) {
     this.requireMember(id);
     if (type === 'skip') return this.skip(member);
+    this.abandoned = false;
     // Pause remains effective even if the sender has not received the latest epoch.
     if (epoch !== this.epoch && type !== 'pause') return { snapshot: this.snapshot(), changed: false };
     if (this.duration === null) throw new Error('No movie selected');
@@ -260,6 +278,7 @@ export class Room {
     if (type === 'play' && this.phase === 'paused') {
       const time = this.now();
       for (const other of this.members.values()) if (other.v2 && this.silent(other, time)) this.letCatchUp(other);
+      this.stuck = [];
       Object.assign(this, { wantsPlay: true, cause: type, phase: 'buffering' });
       this.epoch++;
       this.tick();
@@ -274,6 +293,7 @@ export class Room {
 
   report(id, { epoch, sequence, position, bufferedUntil, bufferedStart = null, coverUntil = null, switching = false, ready, ackStartsAt = null, blockers = null, failure = null, rtt = null }) {
     const member = this.requireMember(id);
+    if (this.silent(member, this.now())) member.returning = true;
     member.heardAt = this.now();
     if (epoch !== this.epoch || !Number.isSafeInteger(sequence) || sequence <= member.sequence) {
       return { snapshot: this.snapshot(), changed: false,
@@ -303,6 +323,11 @@ export class Room {
     member.report = { position, bufferedUntil, bufferedStart, coverUntil, ready, ackStartsAt, receivedAt: this.now(),
       rtt: Number.isFinite(rtt) && rtt >= 0 ? rtt : null,
       blockers: blockers?.map(cleanText) ?? null, failure: failure === null ? null : cleanText(failure) };
+    // Back from a silence and not in step yet (a phone that was locked, a film moved meanwhile):
+    // it catches up, as long as somebody else is there to watch.
+    if (member.returning && member.v2 && !member.catching && this.phase === 'playing' && !ready &&
+      [...this.members].some(([other, { connected, catching }]) => other !== id && connected && !catching)) this.letCatchUp(member);
+    member.returning = false;
     return this.tick();
   }
 
@@ -316,6 +341,10 @@ export class Room {
       this.wantsPlay = false;
       this.freeze('end');
       return this.outcome(mark);
+    }
+    // Somebody gone silent while the room waits holds nobody back, unless it was waiting for them.
+    if (this.phase !== 'playing') {
+      for (const [id, member] of this.members) if (member.v2 && !member.catching && this.silent(member, time) && !this.stuck.some(other => other.id === id)) this.letCatchUp(member);
     }
     this.settle(position, time);
     const counted = this.counted();

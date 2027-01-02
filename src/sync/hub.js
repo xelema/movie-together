@@ -545,12 +545,21 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     for (const client of room.clients) if (client.readyState === WebSocket.OPEN && !client.superseded) client.send(left);
     record(room, { type: 'webcam', kind: 'peer-left', from: person.id });
   };
-  const depart = (room, person) => { forget(room, person); peerLeft(room, person); if (rooms.has(room.id)) broadcast(room); };
+  // The same person in another tab, still there.
+  const elsewhere = (room, person) => [...room.people.values()].some(other => other !== person && other.session === person.session && other.ws);
+  // The film stops for a departure, but not when its viewer is still here in another tab, nor
+  // for somebody the room had already gone on without.
+  const depart = (room, person) => {
+    const unnoticed = elsewhere(room, person) || (!person.ws && room.engine.members.get(person.id)?.catching && room.clients.size > 0);
+    forget(room, person, { superseded: !!unnoticed });
+    peerLeft(room, person);
+    if (rooms.has(room.id)) broadcast(room);
+  };
   const cutOff = (room, person) => {
     // A dead network closes nothing: the sweep noticed it, some time after the last word heard.
     const kept = Math.max(0, room.outageMax - (Date.now() - person.ws.heardAt));
     Object.assign(person, { ws: null, absentAt: Date.now() });
-    if (room.engine.members.has(person.id)) room.engine.absent(person.id);
+    if (room.engine.members.has(person.id)) room.engine.absent(person.id, { aside: elsewhere(room, person) });
     record(room, { type: 'seat', kind: 'kept', member: person.id, ms: kept });
     person.expiry = setTimeout(() => {
       record(room, { type: 'seat', kind: 'expired', member: person.id });
@@ -623,10 +632,15 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       else {
         if (!v2) for (const other of room.clients) if (other.session === session && !other.superseded && !other.v2) supersede(room, other);
         // A page that was reloaded, or whose tab was restored: it takes the place it had left.
-        for (const other of [...room.people.values()]) if (other.session === session && !other.ws) forget(room, other, { superseded: true });
+        let from = null;
+        for (const other of [...room.people.values()]) if (other.session === session && !other.ws) {
+          from = room.engine.members.get(other.id)?.lastPosition ?? null;
+          forget(room, other, { superseded: true });
+        }
         room.people.set(id, person);
+        room.engine.join(id, { v2, from });
       }
-      room.clients.add(ws); if (!back) room.engine.join(id, { v2 }); room.seenMembers.add(id);
+      room.clients.add(ws); room.seenMembers.add(id);
       room.memberSessions.set(id, session);
       // The client derives its cadence and buffer targets from these thresholds:
       // shipping them keeps the timing contract explicit instead of hardcoded twice.

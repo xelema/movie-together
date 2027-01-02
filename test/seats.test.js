@@ -149,6 +149,35 @@ test('two live tabs of one person live side by side', async t => {
   assert.equal((await open('bob', { seat: '2' })).id, two.id);
 });
 
+test('closing one of two tabs stops nobody, whatever the way', async t => {
+  const bed = await bench(t), { engine, open } = bed;
+  const a = await open('alice', { seat: 'a' }), one = await open('bob', { seat: '1' });
+  let two = await open('bob', { seat: '2' });
+  await start(bed, a, one, two);
+  clearInterval(two.reporter); two.close(1000);
+  await until(() => !engine.members.has(two.id), 'the tab said goodbye');
+  assert.equal(engine.wantsPlay, true); assert.equal(engine.phase, 'playing');
+  two = (await open('bob', { seat: '3' })).live();
+  await until(() => engine.phase === 'playing' && performance.now() > engine.startsAt, 'start again');
+  const { epoch } = engine;
+  clearInterval(two.reporter); two.close(1001);
+  // Its seat is kept for a second, then goes without a word.
+  await until(() => !engine.members.has(two.id), 'the seat expires');
+  assert.deepEqual([engine.phase, engine.epoch], ['playing', epoch]);
+});
+
+test('a seat that expires after the room went on without it pauses nobody', async t => {
+  const bed = await bench(t), { engine, open } = bed;
+  const a = await open('alice', { seat: 'a' }), b = await open('bob', { seat: 'b' });
+  await start(bed, a, b);
+  clearInterval(b.reporter); b.terminate();
+  await until(() => engine.members.get(b.id)?.connected === false, 'bob is cut off');
+  a.command('seek', { position: 300 });
+  await until(() => engine.phase === 'playing' && engine.position === 300, 'alice goes on');
+  await until(() => !engine.members.has(b.id), 'the seat expires');
+  assert.equal(engine.phase, 'playing'); assert.equal(engine.wantsPlay, true);
+});
+
 test('[F21] a replaced socket that talks and then closes changes nothing', async t => {
   const bed = await bench(t), { engine, open, lines } = bed;
   const a = await open('alice', { seat: 'a' }), b = await open('bob', { seat: 'b' });

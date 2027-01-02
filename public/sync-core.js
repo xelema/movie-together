@@ -59,7 +59,7 @@ export function roomTarget(state, serverNow) {
 // `coasting`: the room cannot be heard, and was playing when it last could be. The film goes on,
 // on the last clock known. `selfReliant`: the room counts on its members to catch up by
 // themselves (protocol 2). `asked`: this viewer has just asked for something, the answer decides.
-export function decide({ activating, state, clockReady, hidden, online, silent, coasting = false, selfReliant = false, asked = false,
+export function decide({ activating, state, clockReady, hidden, online, silent, coasting = false, selfReliant = false, asked = false, ended = false,
   decoded, seeking, paused, currentTime, bufferedStart, target, serverNow,
   activated, scheduled, rate, rateWorks = true, bufferedUntil = 0, holding = false }) {
   if (activating) return {};
@@ -80,6 +80,8 @@ export function decide({ activating, state, clockReady, hidden, online, silent, 
       Object.assign(action, { scheduleStart: true, startIn: Math.max(0, state.startsAt - serverNow) });
     return action;
   }
+  // Its film is over a moment before the room's: playing again would start it from the beginning.
+  if (ended && target >= state.duration - 1) return {};
   // The start reached this member after it was due, because its link has just slowed
   // down. It begins at once rather than wait for the room to stop for it.
   if (paused) {

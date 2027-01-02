@@ -196,7 +196,7 @@ export class HlsJsBackend {
     const memory = globalThis.navigator?.deviceMemory, tv = isTv();
     const budget = off ? 0 : reserveBudget(memory, isMobileDevice(), tv);
     const maxParallel = tv || memory < 2 ? 1 : 2;
-    this.reserve = Loader && budget ? new Reserve({ budget, parallel: maxParallel, maxParallel, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
+    this.reserve = Loader && budget ? new Reserve({ budget, current: type => type === 'audio' && this.hls.audioTrack >= 0 ? this.hls.audioTrack : null, parallel: maxParallel, maxParallel, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
       (type === 'main' ? this.hls.levels : this.hls.audioTracks)?.[level]?.details?.fragments }) : null;
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
       if (frag.type === 'main') emit('reserve', { sn: frag.sn, hit: entry ? (entry.data ? 'ready' : 'pending') : 'miss',

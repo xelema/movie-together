@@ -91,6 +91,40 @@ test('somebody cut off holds no start that another asks for, and counts again on
   }
 });
 
+test('somebody who goes silent while the room waits for a start no longer holds it', () => {
+  // The seek comes a second after the cut: nobody can tell yet that b is gone.
+  const mute = setup(); mute.play(); mute.cut('b'); mute.run(1);
+  mute.command('a', 'seek', { position: 300 }); mute.run(5);
+  assert.equal(mute.room.phase, 'playing');
+  // Or b is cut off while it loads the new place.
+  const dropped = setup(); dropped.play(); dropped.people.b.fields = { ready: false, blockers: ['seeking'] };
+  dropped.command('a', 'seek', { position: 300 }); dropped.run(0.6);
+  assert.equal(dropped.room.phase, 'buffering');
+  dropped.lose('b'); dropped.run(1);
+  assert.equal(dropped.room.phase, 'playing');
+});
+
+test('somebody back from a silence and out of step catches up, and stops nobody', () => {
+  const bed = setup(); bed.play(); const { epoch } = bed.room;
+  bed.cut('b'); bed.run(60);
+  // A phone unlocked after a minute: its picture stood still all that time.
+  bed.people.b.live = true; bed.people.b.at = () => 30; bed.people.b.fields = { ready: false, blockers: ['drift'] };
+  bed.run(5);
+  assert.deepEqual([bed.room.phase, bed.room.epoch, !!bed.room.memberStatus('b').catching], ['playing', epoch, true]);
+  // Alone, there is nobody to spare: the room waits.
+  const alone = setup(['a']); alone.play(); alone.cut('a'); alone.run(10);
+  alone.people.a.live = true; alone.people.a.fields = { ready: false, blockers: ['data'] }; alone.run(1);
+  assert.equal(alone.room.phase, 'buffering');
+});
+
+test('a blip of the last one watching does not bring back who was left behind', () => {
+  const bed = setup(); bed.play(); bed.people.b.fields = { ready: false, blockers: ['data'] };
+  bed.run(1); bed.command('a', 'skip', { member: 'b' }); bed.run(2);
+  const { epoch } = bed.room;
+  bed.lose('a'); bed.run(1); bed.back('a'); bed.run(3);
+  assert.deepEqual([bed.room.phase, bed.room.epoch], ['playing', epoch]);
+});
+
 test('a start held by somebody else does not wait for the one who was cut off', () => {
   const bed = setup(['a', 'b', 'c']); bed.play(); bed.lose('b'); bed.run(4);
   bed.people.c.fields = { bufferedUntil: bed.room.positionAt() + 2, coverUntil: undefined };
@@ -152,6 +186,21 @@ test('a film nobody is left to watch stops, and comes back where its viewer stop
   bed.back('a', left + 0.4);
   assert.ok(Math.abs(bed.room.position - left - 0.4) < 0.01, `back at ${bed.room.position}`);
   bed.run(1); assert.equal(bed.room.phase, 'playing');
+  // The room had not stopped yet: it was still playing to nobody.
+  const lid = setup(['a']); lid.play(); lid.run(20);
+  const closed = lid.room.positionAt(); lid.report('a', { coverUntil: closed + 300 });
+  lid.lose('a'); lid.run(60); assert.equal(lid.room.phase, 'playing');
+  lid.back('a', closed + 0.4);
+  assert.ok(Math.abs(lid.room.positionAt() - closed - 0.4) < 0.01, `lid: back at ${lid.room.positionAt()}`);
+  // A short cut its page played through moves nothing.
+  const played = setup(['a']); played.play(); played.lose('a'); played.run(20);
+  const { epoch } = played.room; played.back('a', played.room.positionAt() - 0.3);
+  assert.equal(played.room.epoch, epoch);
+  // Somebody else took the room over meanwhile: where it is now is theirs.
+  const taken = setup(['a']); taken.play(); taken.report('a', { coverUntil: taken.room.positionAt() + 5 });
+  taken.lose('a'); taken.run(20);
+  taken.room.join('c', { v2: true }); taken.room.command('c', { epoch: taken.room.epoch, type: 'seek', position: 600 });
+  taken.back('a', 3); assert.equal(taken.room.position, 600);
   // Without a word about where it is, the last report will do.
   const other = setup(['a']); other.play(); other.run(20);
   const last = other.room.positionAt(); other.report('a', { coverUntil: last + 10 });

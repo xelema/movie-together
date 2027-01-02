@@ -320,10 +320,11 @@ export class SyncPlayer {
     return this.ws?.readyState === WebSocket.OPEN && navigator.onLine !== false && performance.now() - this.lastMessage <= this.silenceMs;
   }
   // It does not, and it was playing: the film goes on with what is in hand, on the last clock
-  // known, for as long as the seat is kept. In a room that waits or is paused, nothing moves.
+  // known, while there is film left and the seat is kept. In a room that waits or is paused, nothing moves.
   get coasting() {
     return !this.linked && this.state?.phase === 'playing' && this.protocol >= 2 && !this.failure &&
-      this.serverTime() >= this.state.startsAt && performance.now() - this.lastMessage < (this.sync.outageMax ?? 0);
+      this.serverTime() >= this.state.startsAt && performance.now() - this.lastMessage < (this.sync.outageMax ?? 0) &&
+      (this.video.ended === true || bufferEnd(this.video) - this.video.currentTime > 0.1);
   }
   watchLink() {
     if (this.disposed || this.held || this.failure || !this.ws) return;
@@ -423,7 +424,8 @@ export class SyncPlayer {
       // without a reload.
       if (this.disposed || [1000, 1008].includes(event.code)) return;
       const retry = () => {
-        const delay = full ? 15_000 : this.retries ? Math.min(1000 * 2 ** this.retries, 30_000) : 250;
+        // Playing on what it holds, this page has no time to lose.
+        const delay = full ? 15_000 : this.retries ? Math.min(1000 * 2 ** this.retries, this.coasting ? 4000 : 30_000) : 250;
         if (!full) this.retries++;
         this.retry = setTimeout(() => this.connect(), delay);
       };
@@ -431,7 +433,10 @@ export class SyncPlayer {
       // so after two failed opens the room itself says whether a retry can ever succeed.
       this.failedOpens = opened || full ? 0 : (this.failedOpens ?? 0) + 1;
       if (this.failedOpens < 2) { retry(); return; }
-      fetch(`/api/rooms/${this.roomId}`).then(response => [401, 404].includes(response.status), () => false).then(gone => {
+      // On a dead network this question may never be answered, and no retry is armed meanwhile.
+      const question = new AbortController(), timer = setTimeout(() => question.abort(), CONNECT_MAX_MS);
+      fetch(`/api/rooms/${this.roomId}`, { signal: question.signal }).then(response => [401, 404].includes(response.status), () => false).then(gone => {
+        clearTimeout(timer);
         if (this.disposed || this.ws !== ws) return;
         if (!gone) { retry(); return; }
         this.failure = 'Room fermée ou session expirée.';
@@ -753,7 +758,7 @@ export class SyncPlayer {
   changeTrack(type, index) {
     // The old sound goes before the new one has arrived: for a few seconds a short buffer is the
     // change itself, not a shortage the others should stop for.
-    if (type === 'audio' && index !== this.audioChoice) { this.switchingUntil = performance.now() + SWITCHING_MS; this.switches = (this.switches ?? 0) + 1; }
+    if (type === 'audio' && index !== this.audioChoice) { this.switchingUntil = performance.now() + SWITCHING_MS; this.switches = (this.switches ?? 0) + 1; this.dipped = false; }
     if (type === 'audio') this.audioChoice = index; else this.subtitleChoice = index;
     this.applyTrackChoices();
   }
@@ -767,7 +772,7 @@ export class SyncPlayer {
       hidden: document.hidden, online: navigator.onLine !== false,
       silent: !this.linked, coasting: this.coasting, selfReliant: this.protocol >= 2,
       asked: !!this.seekTimer || (this.asked !== null && this.asked.epoch === this.state?.epoch && performance.now() - this.asked.at < ASKED_MS),
-      decoded: this.decoded, seeking: this.seeking, paused: this.video.paused,
+      ended: this.video.ended === true, decoded: this.decoded, seeking: this.seeking, paused: this.video.paused,
       currentTime: this.video.currentTime,
       bufferedStart: playableSpan(timeRanges(this.video.buffered), this.target() + this.offset)?.start ?? 0,
       target: this.target() + this.offset, serverNow: this.serverTime(),
@@ -929,7 +934,9 @@ export class SyncPlayer {
     // room relies on when it no longer hears from it.
     const coverUntil = Math.max(bufferedUntil, Math.min(this.state.duration ?? Infinity, (this.backend?.coverage?.(bufferEnd(this.video)) ?? 0) - this.offset));
     this.cover = Math.round(coverUntil - position);
-    if (bufferedUntil - position >= this.sync.minBuffer) this.switchingUntil = 0;
+    // The old sound goes only once the new one arrives: full now, the buffer has yet to empty.
+    if (bufferedUntil - position < this.sync.minBuffer) this.dipped = true;
+    else if (this.dipped) this.switchingUntil = 0;
     const sequence = this.sequence++;
     this.send({ type: 'report', epoch: this.state.epoch, sequence, position,
       bufferedUntil,
