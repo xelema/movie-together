@@ -143,7 +143,7 @@ export class Room {
     const reason = !waiting ? null : !report ? 'no-report' : !fresh ? 'stale-report'
       : !report.ready ? 'not-ready' : !buffered ? 'low-buffer' : 'misaligned';
     // Seconds of buffer ahead of the shared position vs what the room requires.
-    return { waiting, ...(member.catching ? { catching: true } : {}), ...(report?.failure ? { failed: true } : {}), reason, blockers: report?.blockers ?? [], failure: report?.failure ?? null,
+    return { waiting, ...(member.catching ? { catching: true } : {}), ...(member.failed ? { failed: true } : {}), reason, blockers: report?.blockers ?? [], failure: report?.failure ?? null,
       buffered: report ? report.bufferedUntil - position : 0,
       needed: this.required(position, reserve) - position };
   }
@@ -259,6 +259,7 @@ export class Room {
     if (!Number.isFinite(duration) || duration <= 0) throw new RangeError('Invalid duration');
     this.wantsPlay = false;
     this.freeze('load');
+    for (const member of this.members.values()) member.failed = false;
     this.abandoned = false;
     this.duration = duration;
     this.position = 0;
@@ -320,6 +321,8 @@ export class Room {
     }
     member.sequence = sequence;
     member.lastPosition = position;
+    // Outlives the report: a pause wipes those, and mends no film.
+    member.failed = failure !== null;
     // A number per change: each one has its own five seconds.
     if (!switching) member.switchingAt = null;
     else if (member.switching !== switching || member.switchingAt === null) member.switchingAt = this.now();
