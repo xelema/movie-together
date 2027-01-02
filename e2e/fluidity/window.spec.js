@@ -18,3 +18,68 @@ test('[F33] @both going back a hundred seconds asks for no segment', async ({ ev
   expect(now).toBeLessThan(before - 80);
   expect(asked.map(({ file }) => file)).toEqual([]);
 });
+
+const reserveOf = viewer => viewer.page.evaluate(() => { const { reserve } = window.player.backend; return { seconds: reserve.seconds, disk: reserve.disk?.kind ?? 'memory', onDisk: reserve.diskBytes, inMemory: reserve.bytes, broken: !!reserve.disk?.broken }; });
+
+test('[F32] @both @long the film unreachable for five minutes after eight of filling at 22 Mbit/s', async ({ evening }) => {
+  test.setTimeout(1_200_000);
+  const { viewers: [a] } = await evening({ film: 'rich', names: ['A'], ahead: 15 });
+  await sleep(480_000);
+  const held = await reserveOf(a), from = Date.now();
+  a.relay.fault('refuse', 'media');
+  await sleep(300_000);
+  const during = await a.freezes(from), waiting = await a.events(from, 'waiting'), left = await reserveOf(a);
+  a.relay.ok();
+  measure(`${Math.round(held.seconds)} s en réserve (${held.disk}, ${Math.round(held.onDisk / 1e6)} Mo sur disque, ${Math.round(held.inMemory / 1e6)} Mo en mémoire), coupure de 300 s : ${waiting.length} waiting, ${describe(during)}, reste ${Math.round(left.seconds)} s`);
+  expect(waiting).toEqual([]);
+  expect(during).toEqual([]);
+});
+
+// The real worker of the page, with a disk that refuses after so many writes.
+const faultyDisk = async (viewer, patch) => viewer.page.route('**/disk-worker.js', async route => {
+  const response = await route.fetch();
+  await route.fulfill({ response, body: `${patch}\n${await response.text()}` });
+});
+for (const [name, patch] of [
+  ['full', `let writes = 0; const write = FileSystemSyncAccessHandle.prototype.write; FileSystemSyncAccessHandle.prototype.write = function (...args) { if (++writes > 4) throw new DOMException('full', 'QuotaExceededError'); return write.apply(this, args); };`],
+  ['unreadable', `let reads = 0; const read = FileSystemSyncAccessHandle.prototype.read; FileSystemSyncAccessHandle.prototype.read = function (...args) { if (++reads > 1) throw new DOMException('broken', 'InvalidStateError'); return read.apply(this, args); };`],
+]) test(`[F34] @both a ${name} disk: back to memory, and the film does not stop`, async ({ evening }) => {
+  const bench = await evening({ names: [], play: false });
+  const a = await bench.join('A', { arrive: false });
+  await faultyDisk(a, patch);
+  await a.enter();
+  await a.page.waitForFunction(() => window.player?.activated && window.player.state);
+  await a.command('play');
+  expect(await playing([a])).not.toBeNull();
+  const from = Date.now();
+  await expect.poll(async () => (await reserveOf(a)).broken, { timeout: 60_000 }).toBe(true);
+  // Going back reads what the disk had taken, or asks the network for it.
+  await sleep(12_000);
+  const freezes = await a.freezes(from), held = await reserveOf(a);
+  measure(`disque ${name === 'full' ? 'plein' : 'illisible'} : ${describe(freezes)}, ${Math.round(held.seconds)} s en réserve, ${Math.round(held.inMemory / 1e6)} Mo en mémoire`);
+  expect(freezes).toEqual([]);
+  expect(held.seconds).toBeGreaterThan(30);
+});
+
+test('[F34] @both what a closed tab left on disk is erased, what an open one holds is not', async ({ evening }) => {
+  const bench = await evening({ names: [], play: false });
+  const a = await bench.join('A', { arrive: false });
+  await a.page.goto(`${a.relay.origin}/healthz`);
+  await a.page.evaluate(async () => {
+    const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('reserve', { create: true });
+    for (const name of ['orphan', 'neighbour']) { const folder = await root.getDirectoryHandle(name, { create: true }); await folder.getFileHandle('main-0-1', { create: true }); }
+  });
+  // Another tab of the same browser, still watching.
+  const neighbour = await a.context.newPage();
+  await neighbour.goto(`${a.relay.origin}/healthz`);
+  await neighbour.evaluate(() => { navigator.locks.request('reserve-neighbour', () => new Promise(() => {})); });
+  await a.enter();
+  await a.page.waitForFunction(() => window.player?.backend?.reserve?.disk, null, { timeout: 30_000 });
+  const folders = () => neighbour.evaluate(async () => { const names = []; for await (const name of (await (await navigator.storage.getDirectory()).getDirectoryHandle('reserve')).keys()) names.push(name); return names; });
+  await expect.poll(async () => (await folders()).includes('orphan'), { timeout: 15_000 }).toBe(false);
+  expect(await folders()).toContain('neighbour'); expect(await folders()).toHaveLength(2);
+  // Leaving the séance erases its own.
+  await a.page.evaluate(() => document.querySelector('#leave').click());
+  await expect.poll(folders, { timeout: 15_000 }).toEqual(['neighbour']);
+  measure('dossier orphelin effacé, dossier d’un onglet ouvert gardé, le sien effacé en quittant');
+});

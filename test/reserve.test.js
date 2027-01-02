@@ -147,6 +147,62 @@ test('a full budget lets the past go first, then the farthest film, and keeps tw
   assert.deepEqual([...tv.entries.values()].map(({ frag }) => frag.sn), [1, 2]);
 });
 
+// A disk that answers when told to, and can break.
+const fakeDisk = () => {
+  const files = new Map(), log = [];
+  const disk = { broken: false, files, log, closed: false,
+    put: async (file, data) => { log.push(['put', file]); await tick(); if (disk.full) { disk.broken = true; throw new Error('full'); } files.set(file, data); },
+    get: async file => { log.push(['get', file]); await tick(); if (disk.unreadable || !files.has(file)) { disk.broken = true; throw new Error('unreadable'); } return files.get(file).slice(0); },
+    remove: file => { log.push(['remove', file]); files.delete(file); }, close: () => { disk.closed = true; } };
+  return disk;
+};
+const filled = async (t, { budget = 60 * MB, count = 100 } = {}) => {
+  const list = track('main', 0, count), disk = fakeDisk(), asked = [];
+  const state = { position: 0 };
+  const reserve = new Reserve({ budget, ahead: 200, behind: 40, parallel: 2, position: () => state.position, segmentBytes: 10 * MB, fragments: () => list,
+    fetch: async url => { asked.push(url); return new ArrayBuffer(10 * MB); } });
+  created.push(reserve);
+  const settle = async () => { for (let i = 0; i < 600; i++) await tick(); };
+  reserve.take(list[0]); reserve.useDisk(disk); await settle();
+  return { list, disk, asked, state, reserve, settle };
+};
+
+test('with a disk the whole window is held, and memory only what is about to be needed', async t => {
+  const { list, disk, asked, state, reserve, settle } = await filled(t);
+  assert.equal(asked.length, 49);
+  assert.ok(reserve.seconds >= 196, `${reserve.seconds} s`);
+  const inMemory = () => [...reserve.entries.values()].filter(({ data }) => data).map(({ frag }) => frag.sn);
+  assert.deepEqual(inMemory(), [1, 2]);
+  assert.ok(reserve.bytes <= 60 * MB);
+  assert.equal(reserve.coverage(4), 200);
+  // The next two are always in memory by the time they are asked for.
+  for (let sn = 1; sn < 16; sn++) { state.position = sn * 4; assert.ok(reserve.take(list[sn]).data, `segment ${sn}`); await settle(); }
+  // What is behind the window leaves the disk as well.
+  assert.ok(!disk.files.has('main-0-4')); assert.ok(disk.files.has('main-0-6'));
+  // Going back reads the disk, never the network.
+  asked.length = 0; state.position = 32;
+  const entry = reserve.take(list[8]);
+  assert.equal((await entry.promise).data.byteLength, 10 * MB);
+  assert.deepEqual(asked, []);
+  reserve.destroy(); assert.equal(disk.closed, true);
+});
+
+test('a disk that fills up or cannot be read back leaves the reserve in memory', async t => {
+  const full = await filled(t, { count: 30 });
+  full.disk.full = true; full.state.position = 24; full.reserve.take(full.list[6]); await full.settle();
+  assert.ok(full.reserve.entries.size > 0);
+  const broken = await filled(t, { count: 100 });
+  broken.disk.unreadable = true;
+  const entry = broken.reserve.take(broken.list[20]);
+  await assert.rejects(entry.promise);
+  // The loader then asks the network, as for anything it does not hold.
+  assert.equal(broken.reserve.take(broken.list[20]), null);
+  broken.disk.broken = true; broken.state.position = 80; await broken.settle();
+  broken.reserve.take(broken.list[21]); broken.reserve.refill(); await broken.settle();
+  assert.ok(broken.reserve.bytes <= 60 * MB);
+  assert.ok([...broken.reserve.entries.values()].filter(({ data }) => data).length >= 2);
+});
+
 test('what hls.js fetched itself is kept, and a picture it waits for clears the link', async () => {
   const { reserve, lists, pending } = setup({ parallel: 2 });
   const Loader = reserveLoader(StockLoader, reserve);

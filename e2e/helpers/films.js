@@ -22,6 +22,8 @@ export const FILMS = {
   long: { seconds: 360, mbit: 3, gop: 4, tracks: 2 },
   // Ten-second segments of 35 MB, like the heaviest real film.
   heavy: { seconds: 50, mbit: 28, gop: 10, tracks: 1, segmentSeconds: 10 },
+  // A real evening's bitrate on a real picture size, long enough to fill eight minutes and cut five.
+  rich: { seconds: 840, mbit: 22, gop: 4, tracks: 2, size: '1920x1080' },
   // Says it is HDR10, which is what decides how the picture is presented.
   hdr: { seconds: 120, mbit: 3, gop: 4, tracks: 2, hdr: true },
 };
@@ -32,13 +34,13 @@ const srt = (language, seconds) => Array.from({ length: Math.floor(seconds / 5) 
 }).join('\n');
 
 const LANGUAGES = ['fra', 'eng'];
-async function encode({ seconds, mbit, gop, tracks, hdr }, file, folder) {
+async function encode({ seconds, mbit, gop, tracks, hdr, size = '640x360' }, file, folder) {
   // One minute is encoded, then repeated without touching it.
   const base = Math.min(seconds, 60), part = path.join(folder, 'part.mkv');
   const tones = LANGUAGES.slice(0, tracks);
   const audio = tones.flatMap((_, i) => ['-f', 'lavfi', '-i', `sine=frequency=${440 * (i + 1)}:sample_rate=48000`]);
   const rate = `${mbit * 1000}k`;
-  await exec(FFMPEG, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24', ...audio, '-t', String(base),
+  await exec(FFMPEG, ['-y', '-v', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=24`, ...audio, '-t', String(base),
     '-map', '0:v', ...tones.flatMap((_, i) => ['-map', `${i + 1}:a`]),
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', String(gop * 24), '-keyint_min', String(gop * 24), '-sc_threshold', '0',
     '-b:v', rate, '-minrate', rate, '-maxrate', rate, '-bufsize', rate, '-x264-params', `nal-hrd=cbr:force-cfr=1${hdr ? ':colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc' : ''}`,
