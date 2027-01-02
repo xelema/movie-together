@@ -37,7 +37,7 @@ const SWITCHING_MS = 5000;
 const ENTRY_IDLE_MS = 120_000;
 // How often the rest of the film is played out in advance (see forecast.js), and how long a map
 // of it that did not come is left alone.
-const FORECAST_MS = 1000, MAP_RETRY_MS = 15_000;
+const FORECAST_MS = 2000, MAP_RETRY_MS = 15_000;
 
 export class Clock {
   constructor() { this.samples = []; }

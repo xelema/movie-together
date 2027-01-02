@@ -321,7 +321,7 @@ export class HlsJsBackend {
       }
     }
     segments.sort((a, b) => a.start - b.start);
-    return { segments, position, rate, ...(reserve ? { room: reserve.room, ahead: AHEAD_SECONDS } : { room: hls.config.maxBufferSize, ahead: hls.config.maxBufferLength }) };
+    return { segments, position, rate, ...(reserve ? { room: reserve.room, ahead: AHEAD_SECONDS, lanes: reserve.maxParallel } : { room: hls.config.maxBufferSize, ahead: hls.config.maxBufferLength }) };
   }
   // Nothing more is being loaded: what is held is all that will be.
   get full() { return this.meter.idleMs > 1000 && !this.reserve?.resting; }

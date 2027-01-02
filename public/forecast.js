@@ -43,38 +43,73 @@ export class LinkMeter {
   }
 }
 
-// Where the film would first run short, in film time, if it started in `wait` seconds from
-// `position`. Null when it goes to the end. `segments` are in the order they are needed, with
-// `left` bytes still to come. `room` and `ahead` bound what can be held: bytes, seconds.
-export function firstStop({ segments, position, rate, low, room = Infinity, ahead = Infinity, wait = 0 }) {
-  let clock = 0, first = 0, held = 0;
+// When each segment would have arrived, in seconds from now, if the film started in `wait`
+// seconds from `position`. `segments` are in the order they are needed, with `left` bytes still to
+// come. `lanes` downloads at once share the link: the one that is needed first then arrives later
+// than alone. `room` and `ahead` bound what can be held, bytes and seconds. `seen` is called in
+// film order and stops everything by returning true.
+function play({ segments, position, rate, room = Infinity, ahead = Infinity, lanes = 1 }, wait, seen) {
+  const arrived = new Array(segments.length), active = [];
+  let clock = 0, first = 0, held = 0, told = 0;
+  const advance = until => {
+    while (active.length) {
+      const share = rate / active.length, next = active.reduce((a, b) => b.left < a.left ? b : a), amount = next.left, end = clock + amount / share;
+      if (end > until) { for (const item of active) item.left -= (until - clock) * share; break; }
+      for (const item of active) item.left -= amount;
+      // The same bytes, to a hair: gone with it.
+      for (let k = active.length - 1; k >= 0; k--) if (active[k] === next || active[k].left <= 0) { arrived[active[k].i] = end; active.splice(k, 1); }
+      clock = end;
+      if (until === Infinity) return;
+    }
+    if (until !== Infinity) clock = Math.max(clock, until);
+  };
+  const tell = () => { for (; told < segments.length && arrived[told] !== undefined; told++) if (seen(segments[told], arrived[told])) return true; return false; };
   for (let i = 0; i < segments.length; i++) {
     const { start, left, bytes } = segments[i];
     held += bytes;
     // The film played by then leaves its place. Two segments have theirs whatever they weigh.
     while (i - first >= 2 && held > room) held -= segments[first++].bytes;
-    if (!left) continue;
-    const gone = Math.max(start - ahead, first ? segments[first - 1].end : 0) - position;
-    clock = Math.max(clock, gone > 0 ? wait + gone : 0) + left / rate;
-    // The same sums in another order differ by a hair.
-    if (clock > wait + Math.max(0, start - low - position) + 0.001) return Math.max(position, start - low);
+    if (!left) arrived[i] = 0;
+    else {
+      while (active.length >= lanes) advance(Infinity);
+      const gone = Math.max(start - ahead, first ? segments[first - 1].end : 0) - position;
+      if (gone > 0 && wait + gone > clock) advance(wait + gone);
+      active.push({ i, left });
+    }
+    if (tell()) return;
   }
-  return null;
+  while (active.length) { advance(Infinity); if (tell()) return; }
 }
 
+// Where the film would first run short, in film time. Null when it goes to the end.
+export function firstStop({ wait = 0, ...input }) {
+  const { position, low } = input;
+  let stop = null;
+  play(input, wait, ({ start }, at) => {
+    // A hair of slack: the same sums in another order differ by less.
+    if (at <= wait + Math.max(0, start - low - position) + 0.001) return false;
+    stop = Math.max(position, start - low);
+    return true;
+  });
+  return stop;
+}
+
+const LONGEST_WAIT = 6 * 3600;
 // How long the room waits anyway before it starts, until `start` seconds are there.
-const beforeStart = ({ segments, position, rate, start = 0 }) =>
-  segments.reduce((sum, segment) => segment.start < position + start ? sum + segment.left : sum, 0) / rate;
+function beforeStart(input) {
+  let least = 0;
+  play(input, LONGEST_WAIT, (segment, at) => { if (segment.start >= input.position + (input.start ?? 0)) return true; least = Math.max(least, at); return false; });
+  return least;
+}
 
 // `ready`, `wait` with the seconds to wait before starting, or `risk` with the film time of the
 // stop that no wait avoids. A film already playing does not wait.
-const LONGEST_WAIT = 6 * 3600;
 export function forecast(input, playing = false) {
   const least = playing ? 0 : beforeStart(input), at = firstStop({ ...input, wait: least });
   if (at === null) return { state: 'ready' };
   if (playing || firstStop({ ...input, wait: LONGEST_WAIT }) !== null) return { state: 'risk', at };
   let low = least, high = LONGEST_WAIT;
-  while (high - low > 1) { const wait = (low + high) / 2; if (firstStop({ ...input, wait }) === null) high = wait; else low = wait; }
+  while (high - low > 5) { const wait = (low + high) / 2; if (firstStop({ ...input, wait }) === null) high = wait; else low = wait; }
   return { state: 'wait', seconds: Math.ceil(high), at };
 }
 

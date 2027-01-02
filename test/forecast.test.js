@@ -73,7 +73,7 @@ test('the three answers: ready, minutes to wait, and the stop no wait avoids', (
   assert.equal(state, 'wait');
   // That wait is enough, and a little less is not.
   assert.equal(firstStop({ ...input, wait: seconds }), null);
-  assert.notEqual(firstStop({ ...input, wait: seconds - 2 }), null);
+  assert.notEqual(firstStop({ ...input, wait: seconds - 6 }), null);
   // 1 800 s at a tenth short: 180 s of film to have in advance, 40 of them there.
   assert.ok(seconds > 120 && seconds < 220, `${seconds}`);
   // Half an hour will not do when only 60 s can be held.
@@ -103,6 +103,15 @@ test('the bytes of a heavy passage count, not the average', () => {
   for (const segment of segments.slice(20, 30)) segment.bytes = segment.left = 3000;
   const at = firstStop({ segments, position: 0, rate: 100, low: 3, ahead: 60 });
   assert.ok(at > 200 && at < 300, `${at}`);
+});
+
+test('two downloads at once share the link, and the film runs short sooner than one by one', () => {
+  const input = { segments: film({ held: 40 }), position: 0, rate: 90, low: 3 }, alone = firstStop(input), shared = firstStop({ ...input, lanes: 2 });
+  // The one that is needed waits for a good part of the next: most of a segment of lead is lost.
+  assert.ok(shared < alone && shared > alone - 110, `${shared} against ${alone}`);
+  assert.equal(firstStop({ ...input, lanes: 2, rate: 110 }), null);
+  // Nothing is lost on the way: everything has arrived by the same time.
+  assert.deepEqual(forecast({ ...input, lanes: 2, rate: 150, segments: film(), start: 25 }), { state: 'ready' });
 });
 
 test('two segments have their place however heavy they are', () => {

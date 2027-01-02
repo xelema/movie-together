@@ -564,7 +564,7 @@ Une page chargée avant ce changement garde les anciennes règles, dans la même
 ## Savoir avant le film si ça tiendra
 
 Quand la connexion est plus lente que le film, aucune réserve ne suffit : il faut attendre avant de
-lancer, et savoir combien. Le lecteur joue donc la suite du film à l'avance, une fois par seconde
+lancer, et savoir combien. Le lecteur joue donc la suite du film à l'avance, toutes les deux secondes
 (`public/forecast.js`), et affiche sous le titre « Prêt pour tout le film », « Attendre N min avant
 de lancer » ou « Risque de coupure vers 1 h 12 ». Chacun voit aussi la prévision des autres.
 
@@ -575,7 +575,8 @@ de lancer » ou « Risque de coupure vers 1 h 12 ». Chacun voit aussi la prévi
   (`LinkMeter`), par tranches de 5 s sur 3 min. La valeur retenue est tenue pendant quatre
   cinquièmes du temps. Un silence de plus d'une seconde est une coupure, pas une lenteur : il ne
   compte pas. L'estimation de hls.js ne sert pas, la réserve lui fait croire à un réseau très rapide.
-- **La simulation** charge les segments un par un, dans la limite de ce que l'appareil peut garder,
+- **La simulation** charge les segments comme la réserve, deux à la fois qui se partagent le lien
+  (celui dont l'image a besoin arrive donc plus tard que seul), dans la limite de ce que l'appareil peut garder,
   et cherche le premier qui arriverait trop tard pour laisser `lowBuffer` secondes d'avance. « Attendre »
   n'est proposé que si une attente suffit. Sinon le film s'arrêtera, et l'heure annoncée est celle
   d'un départ immédiat.
