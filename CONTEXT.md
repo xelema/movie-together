@@ -37,7 +37,7 @@ vocabulaire partage.
   changement admin est repris par les seances ouvertes et publie aux
   clients connectes dans `welcome` et chaque `state`.
 - **Reserve** : fenetre du film gardee par le navigateur autour de l'image, deux
-  minutes derriere et huit devant selon sa memoire, remise au lecteur sans reseau
+  minutes derriere et huit devant, en memoire ou sur son disque, remise au lecteur sans reseau
   quand il la demande. Elle ne compte pas dans `minBuffer`, qui mesure le tampon
   reellement decodable.
 - **Freeze** : la seance fige sa position et repasse en `paused` ou `buffering`.
