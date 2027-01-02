@@ -19,21 +19,21 @@ test('[F31] the guard holds a deployment back during a film, and lets it through
   await new Promise(resolve => application.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { await application.close(); await rm(dataDir, { recursive: true, force: true }); });
   const url = `http://127.0.0.1:${application.server.address().port}/api/activity`;
-  assert.match(await guard(url), /^free /);
+  assert.equal(await guard(url), 'free');
   // Created and never opened, as a probe room after each restart.
   const room = application.hub.create({ movieId: 'm', duration: 7200, code: 'film-night' });
-  assert.match(await guard(url), /^free \(0 playing, 0 paused/);
+  assert.equal(await guard(url), 'free');
   const at = (phase, minutes, played = true) => { room.engine.phase = phase; Object.assign(room, { played, phaseAt: Date.now() - minutes * 60_000 }); };
   at('playing', 130);
-  assert.match(await guard(url), /^busy \(1 playing/);
-  at('paused', 29); assert.match(await guard(url), /^busy /);
-  at('buffering', 2); assert.match(await guard(url), /^busy /);
+  assert.equal(await guard(url), 'busy');
+  at('paused', 29); assert.equal(await guard(url), 'busy');
+  at('buffering', 2); assert.equal(await guard(url), 'busy');
   // Forgotten on pause, or stuck behind a tab left open: not a film any more.
-  at('paused', 31); assert.match(await guard(url), /^free /);
-  at('buffering', 31); assert.match(await guard(url), /^free /);
+  at('paused', 31); assert.equal(await guard(url), 'free');
+  at('buffering', 31); assert.equal(await guard(url), 'free');
   // A server that is down or too old to answer must stay deployable.
-  assert.match(await guard(url.replace('activity', 'nothing')), /^free /);
-  assert.match(await guard('http://127.0.0.1:9/'), /^free /);
+  assert.equal(await guard(url.replace('activity', 'nothing')), 'free');
+  assert.equal(await guard('http://127.0.0.1:9/'), 'free');
   // The outside world learns nothing, not even through the proxy.
   assert.equal((await fetch(url, { headers: { 'X-Forwarded-For': '203.0.113.5' } })).status, 404);
 });
@@ -48,10 +48,14 @@ test('[F31] both workflows ask the guard before they build or switch, and a manu
   assert.match(deploy[order('Basculer le service app')].condition, /steps\.switch\.outputs\.busy != 'true'/);
   for (const name of ['Un film est-il en cours ?', 'Toujours aucun film ?']) {
     assert.match(deploy[order(name)].text, /FORCE: \$\{\{ github\.event_name == 'workflow_dispatch' && github\.event\.inputs\.force != 'false' \}\}/);
-    assert.match(deploy[order(name)].text, /guard\.sh deploy/);
+    assert.match(deploy[order(name)].text, /guard\.sh ask deploy/);
   }
+  // A skipped run clears what waited, or a commit reverted during the film would still go out after it.
+  assert.equal(deploy[order('Un film est-il en cours ?')].condition, '');
+  // Nothing was switched for a film: going back would be what cuts it.
+  assert.match(deploy[order("Revenir a l'image precedente")].condition, /steps\.switch\.outputs\.busy != 'true'/);
   const preview = await workflow('preview'), build = preview.findIndex(step => step.name === "Construire l'image de la PR");
-  assert.ok(preview.findIndex(step => step.text.includes('deploy/guard.sh "preview-')) < build);
+  assert.ok(preview.findIndex(step => step.text.includes('deploy/guard.sh ask "preview-')) < build);
   assert.match(preview[build].condition, /steps\.guard\.outputs\.busy != 'true'/);
 });
 

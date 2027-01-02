@@ -102,19 +102,24 @@ jobs:
       # Recreer le conteneur coupe les seances : pendant un film, le deploiement attend. Il est
       # note sur la VM et .github/workflows/deferred.yml le relance apres la seance.
       # Un lancement a la main passe outre, sauf s'il demande force=false.
+      # Un deploiement saute, force ou plus recent efface ce qui attendait : sans cela, un
+      # commit annule pendant le film partirait en production apres lui.
       - name: Un film est-il en cours ?
         id: guard
-        if: steps.relevance.outputs.skip != 'true'
         env:
+          SKIP: ${{ steps.relevance.outputs.skip }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force != 'false' }}
+          RESUMED: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force == 'false' }}
         run: |
           set -euo pipefail
-          if [ "$FORCE" = true ]; then
-            rm -f -- "$HOME/.cache/movie-together/deferred/deploy"
-            echo "deploiement force : aucune seance n'est attendue"
-            exit 0
+          # Un ancien commit redeploye a la main n'a pas ce script : rien ne doit repasser apres lui.
+          if [ ! -f deploy/guard.sh ]; then rm -f -- "${HOME:?}/.cache/movie-together/deferred/deploy"; exit 0; fi
+          if [ "$SKIP" = true ] || [ "$FORCE" = true ]; then bash deploy/guard.sh drop deploy
+          elif [ "$RESUMED" = true ]; then bash deploy/guard.sh resume deploy "$(git rev-parse HEAD)"
+          else
+            bash deploy/guard.sh drop deploy
+            bash deploy/guard.sh ask deploy "$(git rev-parse HEAD)"
           fi
-          bash deploy/guard.sh deploy "$(git rev-parse HEAD)"
 
       - name: Construire l'image du commit
         if: steps.relevance.outputs.skip != 'true' && steps.guard.outputs.busy != 'true'
@@ -198,7 +203,10 @@ jobs:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force != 'false' }}
         run: |
           set -euo pipefail
-          [ "$FORCE" = true ] || bash deploy/guard.sh deploy "$(git rev-parse HEAD)"
+          if [ "$FORCE" = true ] || [ ! -f deploy/guard.sh ]; then exit 0; fi
+          bash deploy/guard.sh ask deploy "$(git rev-parse HEAD)"
+          # Ce commit part maintenant : plus rien n'est en attente.
+          grep -qx 'busy=true' "$GITHUB_OUTPUT" || bash deploy/guard.sh drop deploy
 
       - name: Basculer le service app
         if: steps.relevance.outputs.skip != 'true' && steps.guard.outputs.busy != 'true' && steps.switch.outputs.busy != 'true'
@@ -242,7 +250,8 @@ jobs:
 
       # Si la verification echoue, on revient sur l'image qui tournait avant la bascule.
       - name: Revenir a l'image precedente
-        if: failure() && steps.previous.outputs.image_id != ''
+        # Rien n'a bascule si un film a reporte le deploiement : revenir en arriere le couperait.
+        if: failure() && steps.previous.outputs.image_id != '' && steps.switch.outputs.busy != 'true'
         run: |
           set -uo pipefail
           echo "::warning::rollback vers ${{ steps.previous.outputs.image_id }}"

@@ -46,7 +46,8 @@ conteneur reste en place, seul `/healthz` est vérifié et le résumé du job an
 Au moindre doute, le déploiement a lieu comme d'habitude : conteneur arrêté ou pas
 sain, image posée par `deploy/deploy.sh` ou par un retour en arrière, commit
 introuvable, comparaison en erreur. Un lancement manuel (`workflow_dispatch`) ou la
-relance du dernier run depuis GitHub déploie toujours : c'est ce qu'il faut faire après une
+relance du dernier run depuis GitHub ne saute jamais (la relance attend la fin d'un film, le
+lancement manuel non) : c'est ce qu'il faut faire après une
 modification du `.env` de production ou de l'override Compose écrit par `deploy.yml`,
 que cette comparaison ne voit pas.
 
@@ -88,7 +89,11 @@ ouverte, ou un onglet oublié depuis la veille, ne retient rien.
 - Un déploiement ou une preview reporté est noté sur la VM, dans
   `~/.cache/movie-together/deferred`. Le workflow **Deferred** passe toutes les 20 minutes
   et le relance une fois la séance finie, sur le même commit.
-- Lancer **Deploy** à la main passe outre (`force`, coché par défaut) et efface l'attente.
+- Cette note dit ce qui est encore voulu. Un déploiement plus récent la remplace, un merge qui
+  ne change pas l'application (un commit annulé, par exemple) ou un lancement à la main
+  l'effacent. Un déploiement relancé s'arrête si la note ne le nomme plus.
+- Lancer **Deploy** à la main passe outre (`force`, coché par défaut).
+- Les journaux des workflows sont publics : ils disent seulement que la production est occupée.
 - Un conteneur arrêté, qui ne répond pas ou trop ancien pour répondre ne retient rien : il faut
   pouvoir réparer la production.
 
