@@ -947,9 +947,11 @@ function openPlayer(id, roomState, context) {
         }
       }
       const key = JSON.stringify([movie?.id, movie?.title, message.code, controller.memberId,
-        language(), message.members.map(({ id, name, waiting, absent, catching, failed, reason, blockers, failure, buffered, outlook, gathering }) =>
-          [outlook, gathering, id, name, waiting, absent, catching, failed, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
-      if (controller.roomUIKey === key) return;
+        language(), message.members.map(({ id, name, waiting, absent, catching, failed, reason, blockers, failure, buffered, gathering }) =>
+          [gathering, id, name, waiting, absent, catching, failed, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
+      // The list stays as it is when only a forecast moves: a reader in the middle of it keeps their place.
+      const foretell = () => { for (const item of $('participants').children) { const text = forecastText(message.members.find(member => member.id === item.dataset.member)?.outlook), node = item.querySelector('[data-outlook]'); if (node) { node.hidden = !text; if (node.textContent !== text) node.textContent = text; } } };
+      if (controller.roomUIKey === key) { foretell(); return; }
       controller.roomUIKey = key;
       $('movie-title').textContent = movie?.title ?? ''; $('room-movie').value = movie?.id ?? '';
       if (message.code) $('room-code').textContent = message.code;
@@ -959,14 +961,15 @@ function openPlayer(id, roomState, context) {
       const ready = message.members.filter(member => !member.waiting).length, total = message.members.length;
       $('member-count').textContent = total ? t(`${ready} personne${ready > 1 ? 's' : ''} prête${ready > 1 ? 's' : ''} sur ${total}`, `${total}명 중 ${ready}명 준비 완료`, `${ready}/${total} người sẵn sàng`) : '';
       $('participants').replaceChildren(...message.members.map(member => {
-        const item = el('li'); item.dataset.ready = String(!member.waiting);
+        const item = el('li'); item.dataset.ready = String(!member.waiting); item.dataset.member = member.id;
         item.append(el('span', ([...member.name.trim()][0] ?? '?').toUpperCase(), 'avatar'),
           el('strong', `${member.name}${member.id === controller.memberId ? t(' · vous', ' · 나') : ''}`),
           el('span', member.failed ? t('Lecture impossible', '재생할 수 없음', 'Không phát được') : member.absent ? t('Reconnexion…', '다시 연결 중…') : member.catching ? t('Rattrape le film…', '따라잡는 중…', 'Đang bắt kịp…') : member.waiting ? t('Chargement…', '준비 중…') : t('Prêt', '준비 완료'), member.waiting || member.absent || member.catching || member.failed ? undefined : 'visually-hidden'));
-        if (member.outlook && member.id !== controller.memberId) item.append(el('small', forecastText(member.outlook), 'track-tag'));
+        if (member.id !== controller.memberId) { const node = el('small', '', 'track-tag'); node.dataset.outlook = ''; node.hidden = true; item.append(node); }
         if (member.waiting && member.reason) item.append(el('small', why(member), 'track-tag'));
         return item;
       }));
+      foretell();
     },
   });
   // Le journal client démarre avec la séance, avant la première trame :
