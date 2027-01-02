@@ -35,6 +35,31 @@ test('[F32] @both @long the film unreachable for five minutes after eight of fil
   expect(during).toEqual([]);
 });
 
+// The same minute of a 1080p film on a link that keeps the reserve filling all along, with the
+// segments written to a real disk and then with the disk switched off.
+test('[F35] writing the reserve to disk costs no picture', async ({ evening }) => {
+  const share = {};
+  for (const mode of ['memory', 'disk']) {
+    const bench = await evening({ film: 'rich', names: [], play: false });
+    const a = await bench.join('A', { onDisk: true, link: { mbit: 60 }, init: mode === 'memory' ? () => { localStorage.movieDisk = 'off'; } : undefined });
+    await a.page.waitForFunction(() => window.player?.activated && window.player.state, null, { timeout: 60_000 });
+    await a.command('play');
+    expect(await playing([a])).not.toBeNull();
+    await sleep(5000);
+    const count = () => a.page.evaluate(() => { const { droppedVideoFrames, totalVideoFrames } = document.querySelector('#video').getVideoPlaybackQuality(); return { dropped: droppedVideoFrames, all: totalVideoFrames }; });
+    const from = await count(), before = await reserveOf(a);
+    await sleep(60_000);
+    const to = await count(), after = await reserveOf(a);
+    share[mode] = (to.dropped - from.dropped) / (to.all - from.all) * 100;
+    measure(`${after.disk} : ${to.dropped - from.dropped} images perdues sur ${to.all - from.all} (${share[mode].toFixed(2)} %), ${Math.round((after.onDisk - before.onDisk) / 1e6)} Mo écrits`);
+    expect(to.all - from.all).toBeGreaterThan(1200);
+    expect(after.disk).toBe(mode === 'disk' ? 'opfs' : 'memory');
+    if (mode === 'disk') expect(after.onDisk - before.onDisk).toBeGreaterThan(100e6);
+    await a.close();
+  }
+  expect(share.disk - share.memory).toBeLessThanOrEqual(0.5);
+});
+
 // The real worker of the page, with a disk that refuses after so many writes.
 const faultyDisk = async (viewer, patch) => viewer.page.route('**/disk-worker.js', async route => {
   const response = await route.fetch();

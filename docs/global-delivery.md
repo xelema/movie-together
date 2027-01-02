@@ -28,7 +28,7 @@ comment ouvrir le service au monde entier ?
 | Étape | Contenu | Coût | Effort | Effet attendu à Séoul |
 | --- | --- | --- | --- | --- |
 | 0 | Séance instrumentée sur Amsterdam, 10 min en 4G à 21 h KST, rapport `telemetry-report.js` | 0 | 30 min | Débit réel par segment, coupures réelles |
-| 1 (fait) | Réserve hors MSE : un `fLoader` garde jusqu'à 5 minutes de segments d'avance en mémoire (selon `deviceMemory`), voir plus bas | 0 | fait | Attente divisée par 2 sur une coupure de 75 s |
+| 1 (fait) | Réserve hors MSE : un `fLoader` garde deux minutes de film derrière l'image et jusqu'à huit devant (selon `deviceMemory`), voir plus bas | 0 | fait | Attente divisée par 2 sur une coupure de 75 s |
 | 2 | CDN Bunny devant `/media` avec jeton par dossier, activé pour les spectateurs dont le RTT dépasse 150 ms | environ 4 $/mois | 1 jour | Départ et seeks 2 à 4 fois plus rapides, trajet international porté par le CDN |
 | 3 | Copie du film préparé vers Bunny Storage (Francfort + Tokyo) | +0,60 $ par film et par mois | 1 jour | Plus aucun segment ne traverse la Corée-Europe pendant la séance |
 | 4 | Plusieurs flux par segment (domaines `m1..m4`, HTTP/1.1) | 0 | 1 jour | +20 % seulement si le lien international est saturé, sinon rien |
@@ -36,25 +36,42 @@ comment ouvrir le service au monde entier ?
 
 ## Réserve hors MSE
 
-`public/reserve.js` remplace le chargeur de fragments de hls.js. Dès que
-hls.js a reçu un segment, la réserve télécharge les suivants (vidéo et
-piste audio choisie, dans l'ordre du film, deux à la fois pour ne jamais
-laisser le lien inactif entre deux requêtes) et les garde en mémoire. Quand
-hls.js les réclame, ils lui sont remis sans réseau, avec leurs vrais temps
-de téléchargement.
+`public/reserve.js` remplace le chargeur de fragments de hls.js. Elle garde une fenêtre du film
+autour de l'image. Dès que hls.js a reçu un segment, elle télécharge les suivants (vidéo et piste
+audio choisie, dans l'ordre du film, deux à la fois pour ne jamais laisser le lien inactif entre
+deux requêtes). Quand hls.js les réclame, ils lui sont remis sans réseau, avec leurs vrais temps
+de téléchargement. Il en reçoit une copie, et la réserve garde la sienne : revenir cent secondes
+en arrière ne redemande rien au réseau. Ce que hls.js charge lui-même entre aussi dans la fenêtre.
 
 | Règle | Valeur |
 | --- | --- |
-| Horizon | 300 s au-delà du dernier segment demandé par hls.js |
-| Budget mémoire | 768 Mio si `deviceMemory` vaut 8, 384 Mio à 4 ou inconnu (Firefox, Safari), 96 Mio à 2 ou sur une TV, 32 Mio en dessous |
-| Priorité | Un segment que hls.js charge lui-même (départ, seek hors réserve) passe seul, la réserve attend |
-| Seek | Ce qui sort de la nouvelle fenêtre est abandonné, un seek dans la réserve est immédiat |
+| Fenêtre | 120 s derrière l'image, 480 s devant |
+| Budget mémoire | 1 843 Mio si `deviceMemory` vaut 16 ou plus, 768 Mio à 8, 384 Mio à 4 ou inconnu (Firefox, Safari), 96 Mio à 2 ou sur une TV, 32 Mio en dessous |
+| Ce qui compte dans le budget | Ce qui est tenu, ce qui arrive (au poids du plus gros segment vu) et les autres langues |
+| Budget dépassé | Le passé part d'abord, le plus ancien en premier, puis le film le plus lointain. Les deux segments qui suivent l'image restent toujours |
+| Priorité | Un segment d'image que hls.js charge lui-même (départ, seek hors réserve) interrompt les téléchargements de la réserve et passe seul |
+| Seek | Ce qui sort de la nouvelle fenêtre est abandonné, un seek dans la fenêtre est immédiat |
 | Erreur | Le segment est oublié, le chargeur patient de `public/backends.js` le redemande sans fin, la réserve attend 5 s |
 | Blocage | Un téléchargement muet pendant 15 s est abandonné. S'il était attendu par hls.js, il repasse au chargeur patient |
-| Désactivation | `localStorage.movieReserve = 'off'` pour un navigateur |
+| Désactivation | `localStorage.movieReserve = 'off'` pour un navigateur, `localStorage.movieDisk = 'off'` pour le disque seul |
 | Hors champ | Safari en HLS natif (iPhone, iPad, Mac), qui gère seul son tampon |
 
-Mesure avec `scripts/benchmark-network.mjs seoul-evening pc 165 20` : film
+**Sur disque.** Huit minutes d'un film à 30 Mbit/s pèsent 1,8 Go, plus que ce qu'un onglet peut
+garder en mémoire. Un worker (`public/disk-worker.js`) écrit donc les segments dans le stockage du
+navigateur (OPFS, ou Cache Storage à défaut), jusqu'à 3 Gio. La mémoire ne garde que ce qui arrive
+et les deux segments qui suivent l'image, relus avant que hls.js les demande : une écriture ou une
+lecture lente ne le fait jamais attendre.
+
+- Ce que le navigateur annonce comme quota ne dit pas ce qu'il accorde. Le worker écrit et relit
+  8 Mio à l'ouverture, et s'en passe sous 10 Mio/s.
+- À la première erreur (disque plein, lecture impossible), la réserve retourne en mémoire pour le
+  reste du film. Ce qui manque est redemandé au réseau.
+- Chaque onglet a son dossier, tenu par un verrou du même nom. Un dossier sans verrou vient d'un
+  onglet fermé : le suivant qui s'ouvre l'efface. Quitter la séance efface le sien.
+- Une TV reste en mémoire : son stockage est petit et s'use. `localStorage.movieDisk = 'on'` l'y
+  autorise, si son autotest le justifie.
+
+Mesure d'une version antérieure (300 s devant, rien derrière), avec `scripts/benchmark-network.mjs seoul-evening pc 165 20` : film
 VP9 de 16,6 Mbit/s, trajet de 260 ms à 30 Mbit/s qui tombe à 4 Mbit/s
 pendant 75 s (de la 60e à la 135e seconde), `minBuffer` de production
 (20 s). Le banc partage désormais un seul lien entre requêtes simultanées,
