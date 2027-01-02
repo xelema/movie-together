@@ -23,13 +23,14 @@ const reserveOf = viewer => viewer.page.evaluate(() => { const { reserve } = win
 
 test('[F32] @both @long the film unreachable for five minutes after eight of filling at 22 Mbit/s', async ({ evening }) => {
   test.setTimeout(1_200_000);
-  const { viewers: [a] } = await evening({ film: 'rich', names: ['A'], ahead: 15 });
+  const { viewers: [a] } = await evening({ film: 'rich', names: ['A'], ahead: 15, onDisk: true });
   await sleep(480_000);
   const held = await reserveOf(a), from = Date.now();
   a.relay.fault('refuse', 'media');
   await sleep(300_000);
   const during = await a.freezes(from), waiting = await a.events(from, 'waiting'), left = await reserveOf(a);
   a.relay.ok();
+  expect(held.disk).toBe('opfs');
   measure(`${Math.round(held.seconds)} s en réserve (${held.disk}, ${Math.round(held.onDisk / 1e6)} Mo sur disque, ${Math.round(held.inMemory / 1e6)} Mo en mémoire), coupure de 300 s : ${waiting.length} waiting, ${describe(during)}, reste ${Math.round(left.seconds)} s`);
   expect(waiting).toEqual([]);
   expect(during).toEqual([]);
@@ -70,7 +71,7 @@ for (const [name, patch] of [
   ['unreadable', `let reads = 0; const read = FileSystemSyncAccessHandle.prototype.read; FileSystemSyncAccessHandle.prototype.read = function (...args) { if (++reads > 1) throw new DOMException('broken', 'InvalidStateError'); return read.apply(this, args); };`],
 ]) test(`[F34] @both a ${name} disk: back to memory, and the film does not stop`, async ({ evening }) => {
   const bench = await evening({ names: [], play: false });
-  const a = await bench.join('A', { arrive: false });
+  const a = await bench.join('A', { arrive: false, onDisk: true });
   await faultyDisk(a, patch);
   await a.enter();
   await a.page.waitForFunction(() => window.player?.activated && window.player.state);
@@ -88,7 +89,7 @@ for (const [name, patch] of [
 
 test('[F34] @both what a closed tab left on disk is erased, what an open one holds is not', async ({ evening }) => {
   const bench = await evening({ names: [], play: false });
-  const a = await bench.join('A', { arrive: false });
+  const a = await bench.join('A', { arrive: false, onDisk: true });
   await a.page.goto(`${a.relay.origin}/healthz`);
   await a.page.evaluate(async () => {
     const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('reserve', { create: true });

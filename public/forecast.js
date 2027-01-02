@@ -6,6 +6,9 @@
 const SILENCE_MS = 1000;
 const SLOT_MS = 5000, WINDOW_MS = 180_000;
 const PRUDENT = 0.2;
+// Below this, a download is mostly the wait for its first byte: the sound of a few seconds on a
+// distant server. It says nothing of what the link does with a picture.
+const SMALL_BYTES = 500_000;
 // What it takes to speak of a speed at all.
 const ENOUGH_BYTES = 4_000_000, ENOUGH_MS = 5000;
 
@@ -15,21 +18,27 @@ export class LinkMeter {
   constructor(now = () => performance.now()) { this.now = now; this.slots = []; this.open = new Map(); this.at = null; this.idleAt = now(); }
   // `loaded`: what this download has received so far.
   progress(url, loaded) {
-    const before = this.open.get(url) ?? 0, now = this.now();
-    this.open.set(url, loaded);
-    const gap = now - this.at;
+    const now = this.now(), gap = now - this.at, item = this.open.get(url) ?? { loaded: 0, first: null }, bytes = loaded - item.loaded;
+    this.open.set(url, item);
     this.at = now;
-    if (!(loaded > before) || gap > SILENCE_MS) return;
+    if (!(bytes > 0)) return;
+    if (!item.loaded) { item.first = { bytes, gap }; item.loaded = loaded; return; }
+    item.loaded = loaded;
+    if (gap <= SILENCE_MS) this.add(now, bytes, gap);
+    // Big enough for its first wait to count.
+    if (item.first && loaded >= SMALL_BYTES) { if (item.first.gap <= SILENCE_MS) this.add(now, item.first.bytes, item.first.gap); item.first = null; }
+  }
+  add(now, bytes, gap) {
     const slot = this.slots[this.slots.length - 1];
-    if (slot && now - slot.at < SLOT_MS) { slot.bytes += loaded - before; slot.ms += gap; }
-    else this.slots.push({ at: now, bytes: loaded - before, ms: gap });
+    if (slot && now - slot.at < SLOT_MS) { slot.bytes += bytes; slot.ms += gap; }
+    else this.slots.push({ at: now, bytes, ms: gap });
     while (now - this.slots[0].at > WINDOW_MS) this.slots.shift();
   }
-  start(url) { if (!this.open.size) this.at = this.now(); this.open.set(url, 0); }
+  start(url) { if (!this.open.size) this.at = this.now(); this.open.set(url, { loaded: 0, first: null }); }
   stop(url) { if (this.open.delete(url) && !this.open.size) this.idleAt = this.now(); }
   get idleMs() { return this.open.size ? 0 : this.now() - this.idleAt; }
   // What a download under way has already brought.
-  partial(url) { return this.open.get(url) ?? 0; }
+  partial(url) { return this.open.get(url)?.loaded ?? 0; }
 
   // Bytes per second the link did at least, four fifths of the time it was in use.
   get rate() {

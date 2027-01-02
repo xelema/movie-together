@@ -52,8 +52,10 @@ export class Reserve {
   // this film can weigh, until one has been seen. `spent` counts what else uses the same budget.
   constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, behind = BEHIND_SECONDS, parallel = PARALLEL, maxParallel = PARALLEL,
     now = () => performance.now(), onArrival, current = () => null, position = () => this.anchors.main?.start ?? this.anchors.audio?.start ?? 0,
-    segmentBytes = 0, spent = () => 0 }) {
-    Object.assign(this, { fragments, fetch, budget, ahead, behind, parallel, maxParallel, now, onArrival, current, position, spent });
+    segmentBytes = 0, spent = () => 0, spare = () => {} }) {
+    Object.assign(this, { fragments, fetch, budget, ahead, behind, parallel, maxParallel, now, onArrival, current, position, spent, spare });
+    // The last segment of each track that hls.js received, whoever downloaded it.
+    this.delivered = {};
     this.entries = new Map();
     this.anchors = {};
     this.heaviest = { main: segmentBytes, audio: 0 };
@@ -91,6 +93,8 @@ export class Reserve {
 
   // Media time up to which every track goes on from `end` with ready segments alone. A missing
   // one stops it there, and so does the one hls.js is loading itself: it is in neither place yet.
+  // Sound and picture are not cut at the same places: `end` often falls inside a segment of one of
+  // them that hls.js has whole, and that may have left the reserve since.
   coverage(end) {
     let until = Infinity;
     for (const type of KINDS) {
@@ -100,11 +104,13 @@ export class Reserve {
       if (![null, anchor.level].includes(this.current(type))) return end;
       let cursor = end;
       let i = list.findIndex(frag => frag.start + frag.duration > end + 0.1);
-      for (; i >= 0 && i < list.length && list[i].start <= cursor + 0.1 && ready(this.entries.get(list[i].url)); i++) cursor = list[i].start + list[i].duration;
+      for (; i >= 0 && i < list.length && list[i].start <= cursor + 0.1 && (ready(this.entries.get(list[i].url)) || this.has(list[i], anchor)); i++) cursor = list[i].start + list[i].duration;
       until = Math.min(until, cursor);
     }
     return until === Infinity ? end : until;
   }
+
+  has({ url, sn }, anchor) { return sn < anchor.sn || (sn === anchor.sn && this.delivered[anchor.type] === url); }
 
   // hls.js wants this fragment now: what the reserve holds of it (ready or still downloading),
   // or null when hls.js must fetch it itself. It stays in the window: the viewer may come back.
@@ -154,7 +160,12 @@ export class Reserve {
   // Out of the window, or over the budget: the past goes first, then what hls.js has already been
   // given, the oldest first, then the farthest film to come. `room` is what is about to be added.
   trim(room = 0) {
-    for (const [url, entry] of this.entries) if (!this.wanted(entry.frag)) this.drop(url, entry);
+    for (const [url, entry] of this.entries) if (!this.wanted(entry.frag)) {
+      // The language just left is worth keeping: its listener may come back to it.
+      const { type, level } = entry.frag;
+      if (type === 'audio' && entry.data && level !== this.anchors.audio?.level) this.spare(entry.frag, entry.data);
+      this.drop(url, entry);
+    }
     if (this.disk && !this.disk.broken) {
       // Memory empties by itself as the disk takes what it holds: nothing is thrown away for it.
       if (this.bytes + room > this.budget) return false;
@@ -175,7 +186,8 @@ export class Reserve {
   // The next two picture segments and what is on its way stay in memory: a write can take two
   // seconds on a busy disk, and hls.js must never wait for one. The rest goes to the disk, one
   // segment at a time, and what comes near is read back before it is asked for. With segments so
-  // heavy that two of them fill the memory, one: nothing else could be downloaded.
+  // heavy that two of them fill the memory, one: nothing else could be downloaded. Sound
+  // weighs next to nothing in most films and stays at hand for a change of language.
   get kept() { return this.budget < 4 * this.heaviest.main ? 1 : KEEP_AT_LEAST; }
   near({ frag, given }) { const sn = this.anchors[frag.type]?.sn ?? 0; return frag.sn > sn ? frag.sn <= sn + this.kept : frag.sn === sn && !given; }
   // hls.js has its copy: ours may go to the disk.
@@ -187,7 +199,10 @@ export class Reserve {
       else if (entry.onDisk && entry.data && !entry.reading && !this.near(entry)) entry.data = null;
     }
     if (this.writing || this.disk.broken) return;
-    const entry = [...this.entries.values()].find(entry => entry.data && !entry.onDisk && !this.near(entry));
+    let sound = 0;
+    for (const { data, bytes, frag } of this.entries.values()) if (data && frag.type === 'audio') sound += bytes;
+    const loud = sound > this.budget / 8;
+    const entry = [...this.entries.values()].find(entry => entry.data && !entry.onDisk && !this.near(entry) && (entry.frag.type === 'main' || loud));
     if (!entry) return;
     this.writing = this.disk.put(fileName(entry.frag), entry.data.slice(0)).then(() => {
       // Dropped meanwhile, its file has to go too.
@@ -209,10 +224,10 @@ export class Reserve {
     return entry.promise;
   }
 
-  next() {
+  next(kinds = KINDS) {
     let best = null;
     const position = this.position();
-    for (const type of KINDS) {
+    for (const type of kinds) {
       const anchor = this.anchors[type], list = anchor && this.fragments(type, anchor.level);
       if (!list?.length) continue;
       for (let i = anchor.sn - list[0].sn + 1; i < list.length; i++) {
@@ -229,8 +244,8 @@ export class Reserve {
 
   // Beyond what hls.js last asked for.
   after({ type, sn }) { return sn > (this.anchors[type]?.sn ?? Infinity); }
-  // How many picture segments are held or on their way there.
-  coming() { return [...this.entries.values()].filter(({ frag }) => frag.type === 'main' && this.after(frag)).length; }
+  // How many segments of a track are held or on their way there.
+  coming(type) { return [...this.entries.values()].filter(({ frag }) => frag.type === type && this.after(frag)).length; }
 
   refill() {
     if (this.destroyed) return;
@@ -240,9 +255,13 @@ export class Reserve {
     let inflight = 0;
     for (const entry of this.entries.values()) if (!ready(entry)) inflight++;
     while (inflight < this.parallel) {
-      const frag = this.next();
+      let frag = this.next();
       if (!frag) return;
-      if (!this.trim(this.heaviest[frag.type]) && (frag.type !== 'main' || this.coming() >= KEEP_AT_LEAST)) return;
+      if (!this.trim(this.heaviest[frag.type])) {
+        // Two of each have their place. Sound that has them leaves the turn to the picture.
+        if (frag.type !== 'main' && this.coming(frag.type) >= KEEP_AT_LEAST) frag = this.next(['main']);
+        if (!frag || this.coming(frag.type) >= KEEP_AT_LEAST) return;
+      }
       this.start(frag);
       inflight++;
     }
@@ -304,6 +323,7 @@ export function reserveLoader(Base, reserve, onTake) {
         this.served = null;
         Object.assign(this.stats.loading, ready.timing);
         this.stats.loaded = this.stats.total = ready.bytes;
+        reserve.delivered[frag.type] = frag.url;
         // A copy: hls.js empties the buffer it is given.
         const data = ready.data.slice(0);
         reserve.handed(ready);
@@ -323,6 +343,7 @@ export function reserveLoader(Base, reserve, onTake) {
       this.release = done;
       super.load(context, config, { ...callbacks, onSuccess: (response, ...rest) => {
         if (response?.data?.byteLength) reserve.keep(context.frag, response.data.slice(0));
+        reserve.delivered[context.frag.type] = context.frag.url;
         done(); return callbacks.onSuccess?.(response, ...rest);
       }, onError: wrap('onError'), onTimeout: wrap('onTimeout'), onAbort: wrap('onAbort') });
     }

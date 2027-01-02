@@ -670,7 +670,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
           forget(room, other, { superseded: true });
         }
         room.people.set(id, person); onChange();
-        room.engine.join(id, { v2, from });
+        room.engine.join(id, { v2, from, at: v2 && at ? Number(at) : null });
       }
       room.clients.add(ws); room.seenMembers.add(id);
       room.memberSessions.set(id, session);

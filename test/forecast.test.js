@@ -55,6 +55,17 @@ test('the time a distant server takes to answer counts as the link', () => {
   assert.ok(link.rate < 1.2e6, `${link.rate}`);
 });
 
+test('small files far away do not make a fast link look slow', () => {
+  const { link, load, wait } = meter();
+  // Every ten seconds a picture at 12 MB/s, then the sound of three languages, one after the other.
+  for (let i = 0; i < 18; i++) {
+    link.start(`p${i}`); wait(280); load(`p${i}`, 2, 12e6); link.stop(`p${i}`);
+    for (let n = 0; n < 9; n++) { link.start(`s${i}-${n}`); wait(280); link.progress(`s${i}-${n}`, 60_000); wait(5); link.progress(`s${i}-${n}`, 80_000); link.stop(`s${i}-${n}`); }
+    wait(5000);
+  }
+  assert.ok(link.rate > 9e6, `${link.rate}`);
+});
+
 test('a link at nine tenths of the film runs short after ten times what is held', () => {
   // 100 bytes of film a second, 90 on the link, 40 s in hand, and the room stops at 3 s.
   const at = firstStop({ segments: film({ held: 40 }), position: 0, rate: 90, low: 3 });

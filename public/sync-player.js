@@ -373,6 +373,8 @@ export class SyncPlayer {
     clearTimeout(this.retry); this.retry = null;
     // What the last connection had begun to measure, and the state that waited for it, go with it.
     this.nextClock = null; this.heldState = null;
+    // A seek that left on it may be lost, and one still waiting is no longer wanted.
+    this.seekEpoch = null; this.seekWanted = undefined;
     // One connection at a time: what the last one still says is ignored from here on.
     const old = this.ws, connectAt = this.connectAt = performance.now();
     // Where the picture is, for a room that stopped because nobody was left to watch.
@@ -768,10 +770,11 @@ export class SyncPlayer {
     }
   }
   command(command, position, fields) {
-    if (!this.state || this.refusedOffline()) return;
+    if (!this.state || this.refusedOffline()) return false;
     if (command === 'pause' || command === 'seek') this.pauseLocal();
     this.asked = { epoch: this.state.epoch, at: performance.now() };
     this.send({ type: 'command', command, position, epoch: this.state.epoch, at: this.clock.ready ? Math.round(this.serverTime()) : undefined, ...fields });
+    return true;
   }
   // Cut off from the room, the transport does nothing: a film paused here alone would be one
   // nobody can start again. Sound and tracks stay free.
@@ -796,10 +799,11 @@ export class SyncPlayer {
     this.seekTimer = setTimeout(() => { this.seekTimer = null; this.flushSeek(); }, SEEK_SETTLE_MS);
   }
   flushSeek() {
-    if (this.seekWanted === undefined || !this.state || this.seekEpoch === this.state.epoch) return;
+    // One under way at a time, unless it was lost on the way.
+    if (this.seekWanted === undefined || !this.state || (this.seekEpoch === this.state.epoch && performance.now() - this.seekSentAt < ASKED_MS)) return;
     const position = this.seekWanted;
-    this.seekWanted = undefined; this.seekEpoch = this.state.epoch;
-    this.command('seek', position);
+    this.seekWanted = undefined;
+    if (this.command('seek', position)) { this.seekEpoch = this.state.epoch; this.seekSentAt = performance.now(); }
   }
   async togglePlayback() {
     if (this.activated && ['playing', 'buffering'].includes(this.state?.phase)) { this.command('pause'); return; }

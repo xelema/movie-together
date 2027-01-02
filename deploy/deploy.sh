@@ -13,6 +13,7 @@
 #   SSH_KEY     cle privee            (defaut : .env PROD_SSH_KEY, sinon ~/.ssh/id_rsa)
 #   REMOTE_DIR  dossier sur la VM     (defaut : movie-together, relatif au home)
 #   PUSH_ENV    fichier local envoye comme .env distant (un seul hote a la fois)
+#   DURING_FILM 1 pour deployer meme si un film est en cours
 #
 # Les cles GEMINI_API_KEY, GOOGLE_API_KEY, ADMIN_PASSWORD_FR_KO et
 # ADMIN_PASSWORD_FR_VI du .env local sont propagees au .env distant de chaque
@@ -94,11 +95,17 @@ tar -czf "$TARBALL" \
   .
 
 deploy_one() {
-  local host=$1 remote_dir_q push_cmd upload_cmd remote_tgz remote_tgz_q
+  local host=$1 remote_dir_q push_cmd upload_cmd remote_tgz remote_tgz_q state
   remote_dir_q=$(sh_quote "$REMOTE_DIR")
 
   echo ">> Connexion a $host"
   ssh "${SSH_OPTS[@]}" "$host" 'echo connecte'
+  # Sans reponse claire (premiere installation, serveur casse), rien n'est a proteger.
+  state=$(ssh "${SSH_OPTS[@]}" "$host" 'd=docker; $d info >/dev/null 2>&1 || d="sudo docker"; $d exec -i movie-together-app-1 node --input-type=module -' < deploy/guard.mjs 2>/dev/null) || state=free
+  if [[ $state == busy && ${DURING_FILM:-} != 1 ]]; then
+    echo "Un film est en cours sur $host. Attends la fin, ou relance avec DURING_FILM=1." >&2
+    exit 1
+  fi
 
   if [[ -n $PUSH_ENV ]]; then
     echo ">> Envoi de $PUSH_ENV comme .env distant"
@@ -213,4 +220,4 @@ else
   ((fail == 0)) || { echo ">> Au moins un deploiement a echoue." >&2; exit 1; }
 fi
 
-echo ">> Deploiement termine. Les rooms en cours ont ete fermees par le redemarrage."
+echo ">> Deploiement termine. Les seances en cours reprennent seules."

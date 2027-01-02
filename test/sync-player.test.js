@@ -602,6 +602,30 @@ test('the page that ran short gathers film before it is ready again, and no othe
   }
 });
 
+test('a seek lost on the way does not block the next ones, and is never sent later', async t => {
+  const advance = virtualTime(t);
+  const { video, create } = fakeDom(t);
+  const { player, sent } = create();
+  inStep(player, video);
+  const seeks = () => commands(sent).filter(({ command }) => command === 'seek').map(({ position }) => position);
+  const step = async ms => { for (let i = 0; i < ms / 100; i++) { player.lastMessage = performance.now(); await advance(100); } };
+  player.seek(100); await step(200);
+  assert.deepEqual(seeks(), [100]);
+  // The room never answers: the epoch stays. The next gesture waits for a while, then goes.
+  player.seek(200); await step(200);
+  assert.deepEqual(seeks(), [100]);
+  await step(3000); deliver(player, { ...player.state });
+  assert.deepEqual(seeks(), [100, 200]);
+  // Cut off with a gesture still waiting: back on the same seat, it is forgotten and the next one goes.
+  player.seek(300); await step(200);
+  player.ws.onclose({ code: 1006 }); await advance(300);
+  Object.assign(player.ws, { readyState: 1, send: message => sent.push(JSON.parse(message)) });
+  player.lastMessage = performance.now(); deliver(player, { ...player.state });
+  assert.deepEqual(seeks(), [100, 200]);
+  player.seek(400); await step(200);
+  assert.deepEqual(seeks(), [100, 200, 400]);
+});
+
 test('a hiccup of less than a second with film in hand stays unknown to the room', async t => {
   const advance = virtualTime(t);
   const { video, create } = fakeDom(t);

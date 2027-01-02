@@ -18,7 +18,7 @@ import { findOffsetInWorker } from './subtitle-sync.js';
 import { createRoomHub } from './sync/hub.js';
 import { createJournal } from './telemetry.js';
 import { createJobs } from './jobs.js';
-import { createState, fingerprint, forgetOldRooms, oldProbeRooms, readState } from './state.js';
+import { createState, fingerprint, oldProbeRooms, readState } from './state.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const ID = /^[a-f0-9-]{36}$/;
@@ -75,7 +75,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
   const accounts = passwords ?? { 'fr-ko': password };
   // The last run's sessions and séances. Its salt as well: what a session keeps of the password
   // it was opened with can only be compared under the same one.
-  const saved = readState(store.root), oldRooms = oldProbeRooms(store.root);
+  const saved = readState(store.root), oldRooms = saved ? [] : oldProbeRooms(store.root);
   const salt = /^[a-f0-9]{64}$/.test(saved?.salt ?? '') ? Buffer.from(saved.salt, 'hex') : randomBytes(32), hashes = {};
   for (const role of Object.keys(ACCOUNT_LANGUAGES)) {
     const secret = accounts[role];
@@ -192,11 +192,11 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     try { if (jobs.playable(movie)) hub.create({ movieId, duration: movie.duration, code, probe: true, voice: voice === true, webcam: webcam === true, languages }); } catch { }
   }
   // Written from here on only: a restoration cut short must find the whole file again.
-  state = createState(store.root, { playing: () => hub.activity().playing > 0, collect: () => ({ salt: salt.toString('hex'),
+  state = createState(store.root, { probes: () => hub.save(() => null).filter(room => room.probe).map(({ code, movieId, voice, webcam, languages }) => ({ code, movieId, probe: true, voice, webcam, languages })), playing: () => hub.activity().playing > 0, collect: () => ({ salt: salt.toString('hex'),
     sessions: [...sessions].filter(([, session]) => session.expires > Date.now()).map(([key, { admin, adminRole, adminLanguages, rooms, expires }]) =>
       ({ key, admin, adminRole, adminLanguages, rooms: [...rooms], expires, ...(admin ? { stamp: stamp(adminRole) } : {}) })),
     rooms: hub.save(session => session.key) }) });
-  if (state.write()) forgetOldRooms(store.root);
+  state.write();
   const pruneSessions = () => {
     const now = Date.now();
     for (const [key, existing] of sessions) if (existing.expires <= now) endSession(key);

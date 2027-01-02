@@ -170,5 +170,8 @@ run_guard free resume 4567def; stops
 # Rien en cours, ou un conteneur arrete, qui n'a aucune seance a proteger.
 run_guard free ask 0123abc; goes_on
 run_guard '' ask 0123abc; goes_on
+# Un travail plus recent est passe entre-temps : celui qui attendait ne repart pas.
+run_guard busy ask 0123abc; run_guard free ask 4567def; goes_on
+test ! -e "$guard/deferred/deploy"
 
 echo 'Deployment configuration and preservation checks passed.'

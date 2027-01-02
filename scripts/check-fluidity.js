@@ -103,17 +103,20 @@ export function select(argv) {
   return { full, partial: Boolean(lots || only), chosen, run: chosen.filter(criterion => full || only || !criterion.long) };
 }
 
-// A criterion holds when each place it must be proven in ran at least one of its tests, all green.
+// How many tests prove a criterion in each place, when it takes more than one: one that
+// disappears is a proof less, not a green light.
+const PROOFS = { F01: 3, F02: 5, F03: 2, F10: 3, F18: 9, F23: 8, F26: 2, F29: 2, F30: 2, F31: 2, F34: 3, F37: 2 };
+// A criterion holds when each place it must be proven in ran all of its tests, all green.
 export function judge(criterion, results) {
   const mine = results.filter(result => result.id === criterion.id);
-  const missing = (criterion.where ?? [null]).filter(where => !mine.some(result => where === null || result.where === where));
+  const missing = (criterion.where ?? [null]).filter(where => mine.filter(result => where === null || result.where === where).length < (PROOFS[criterion.id] ?? 1));
   const failed = mine.filter(result => !result.ok);
   return { ok: !missing.length && !failed.length, missing, failed, measures: mine.flatMap(result => (result.measures ?? []).map(text => `${result.where} : ${text}`)) };
 }
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const start = (args, { env = {}, quiet = false } = {}) => new Promise(resolve => {
-  const child = spawn(process.execPath, args, { cwd: ROOT, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, args, { cwd: ROOT, env: { ...process.env, FORCE_COLOR: '0', DEBUG_COLORS: '0', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; if (!quiet) process.stdout.write(data); });
   child.on('close', code => resolve({ code, output }));
@@ -150,7 +153,7 @@ async function main(argv) {
   for (const [id, name] of [['F39', C], ['F40', F]]) if (wants(id)) {
     const { code, output } = await timed(`npm run test:e2e (${name})`, () => start([...env, 'node_modules/@playwright/test/cli.js', 'test', `--project=${name}`, '--reporter=list'], { env: { MOZ_DISABLE_GPU_SANDBOX: '1' } }));
     const count = word => Number(new RegExp(`^\\s+(\\d+) ${word}`, 'm').exec(output)?.[1] ?? 0);
-    results.push({ id, ok: code === 0 && !count('flaky') && !count('skipped'), name, measures: [`${count('passed')} tests, ${count('skipped')} sautés`], error: `${count('failed')} en échec, ${count('flaky')} instables, ${count('skipped')} sautés` });
+    results.push({ id, ok: code === 0 && count('passed') > 0 && !count('flaky') && !count('skipped'), name, measures: [`${count('passed')} tests, ${count('skipped')} sautés`], error: `${count('failed')} en échec, ${count('flaky')} instables, ${count('skipped')} sautés` });
   }
   if (wants('F41')) {
     const { code } = await timed('npm run test:colors', () => start([...env, 'scripts/check-colors.js'], { env: { MOZ_DISABLE_GPU_SANDBOX: '1', COLOR_TEST_STRICT: '1' } }));
@@ -166,10 +169,10 @@ async function main(argv) {
     if (verdict.ok) score++;
     console.log(`${criterion.id}  ${verdict.ok ? 'ok       ' : 'ÉCHEC    '}  ${criterion.title}`);
     for (const text of verdict.measures) console.log(`       ${text}`);
-    if (verdict.missing.length && verdict.missing[0] !== null) console.log(`       aucun test : ${verdict.missing.join(', ')}`);
+    if (verdict.missing.length && verdict.missing[0] !== null) console.log(`       test absent : ${verdict.missing.join(', ')}`);
     for (const failure of verdict.failed) console.log(`       ${failure.where ?? ''} ${failure.name} : ${failure.error || 'échec ou test sauté'}`);
     lines.push({ ...criterion, state: verdict.ok ? 'ok' : 'échec', measures: verdict.measures,
-      errors: [...verdict.missing.filter(Boolean).map(where => `aucun test : ${where}`), ...verdict.failed.map(failure => `${failure.where ?? ''} ${failure.name} : ${failure.error || 'sauté'}`)] });
+      errors: [...verdict.missing.filter(Boolean).map(where => `test absent : ${where}`), ...verdict.failed.map(failure => `${failure.where ?? ''} ${failure.name} : ${failure.error || 'sauté'}`)] });
   }
   const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
   const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: ROOT, encoding: 'utf8' }).trim() ? ' avec des modifications en cours' : '';

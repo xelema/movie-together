@@ -20,9 +20,12 @@ test('a mistyped selection is refused rather than scored', () => {
 
 test('absent, skipped, failed or flaky, a criterion does not count', () => {
   const criterion = { id: 'F05', where: ['chromium', 'firefox'] };
-  const unit = unitResults('ok 1 - [F01] fine\n    not ok 2 - [F02] broken\nok 3 - [F10] later # SKIP reason\nok 4 - other');
-  assert.deepEqual(unit.map(({ id, ok }) => [id, ok]), [['F01', true], ['F02', false], ['F10', false]]);
-  assert.equal(judge({ id: 'F01', where: ['unit'] }, unit).ok, true);
+  const unit = unitResults('ok 1 - [F21] fine\n    not ok 2 - [F02] broken\nok 3 - [F10] later # SKIP reason\nok 4 - other');
+  assert.deepEqual(unit.map(({ id, ok }) => [id, ok]), [['F21', true], ['F02', false], ['F10', false]]);
+  assert.equal(judge({ id: 'F21', where: ['unit'] }, unit).ok, true);
+  // Two tests prove this one: a single one left is not enough.
+  const pair = { id: 'F30', where: ['unit'] }, one = unitResults('ok 1 - [F30] a token');
+  assert.equal(judge(pair, one).ok, false); assert.equal(judge(pair, [...one, ...one]).ok, true);
   assert.equal(judge({ id: 'F03', where: ['unit'] }, unit).ok, false);
   const run = (projectName, status, result) => ({ projectName, status, results: [{ status: result }] });
   const report = (...tests) => browserResults({ suites: [{ suites: [{ specs: [{ title: '[F05] @both no request', tests }] }] }] });

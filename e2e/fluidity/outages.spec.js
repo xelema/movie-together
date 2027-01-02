@@ -103,6 +103,22 @@ test('[F23] the film moved while somebody is cut off: it joins the others where 
   expect(freezes).toEqual([]);
 });
 
+test('[F23] another language chosen while the film is out of reach: it plays on', async ({ evening }) => {
+  const bench = await evening({ ahead: 30 }), [a, b] = bench.viewers;
+  // What is next in the other language arrives once the film itself is safe.
+  await expect.poll(() => b.page.evaluate(() => window.player.backend.side.files.size), { timeout: 60_000 }).toBeGreaterThan(40);
+  const from = Date.now();
+  b.relay.fault('refuse', 'media'); await sleep(1500);
+  await b.pick('audio', 1); await sleep(40_000);
+  const heard = await b.page.evaluate(() => window.player.backend.hls.audioTrack);
+  const freezes = { a: await a.freezes(from), b: await b.freezes(from) }, cover = await b.page.evaluate(() => window.player.cover);
+  b.relay.ok();
+  measure(`langue changée pendant une coupure de 40 s : autre ${describe(freezes.a)}, celui qui change ${describe(freezes.b)}, ${cover} s encore devant lui`);
+  expect(heard).toBe(1);
+  expect(freezes).toEqual({ a: [], b: [] });
+  expect(cover).toBeGreaterThan(30);
+});
+
 test('[F23] two people cut off at once: nobody freezes', async ({ evening }) => {
   const bench = await evening({ names: ['A', 'B', 'C'], ahead: 45 }), [, b, c] = bench.viewers, from = Date.now();
   b.relay.fault('silent'); c.relay.fault('refuse', 'ws');

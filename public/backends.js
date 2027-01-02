@@ -197,13 +197,14 @@ export class HlsJsBackend {
     const emit = (type, fields) => { try { onEvent?.(type, fields); } catch { } };
     this.loads = new LoadWatch((context, tries) => emit('retrying', { file: String(context?.url ?? '').split('/').pop().slice(0, 80), n: tries }));
     this.meter = new LinkMeter();
-    const fetch = (url, signal) => fetchBytes(url, signal, this.meter);
     const Loader = window.Hls.DefaultConfig?.loader && sideLoader(patientLoader(window.Hls.DefaultConfig.loader, this.loads, this.meter), () => this.side);
     const off = (() => { try { return localStorage.movieReserve === 'off'; } catch { return false; } })();
     const memory = globalThis.navigator?.deviceMemory, tv = isTv();
     const budget = off ? 0 : reserveBudget(memory, isMobileDevice(), tv);
     const maxParallel = tv || memory < 2 ? 1 : 2;
-    this.reserve = Loader && budget ? new Reserve({ budget, fetch, position: () => video.currentTime, segmentBytes: segmentBytes ?? 0, spent: () => this.side?.bytes ?? 0, current: type => type === 'audio' && this.hls.audioTrack >= 0 ? this.hls.audioTrack : null, parallel: maxParallel, maxParallel, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
+    // Another language may have been downloaded already: no network is needed for it.
+    const fetch = (url, signal) => { const held = this.side?.take(url); return held ? Promise.resolve(held) : fetchBytes(url, signal, this.meter); };
+    this.reserve = Loader && budget ? new Reserve({ budget, fetch, spare: (frag, data) => this.side?.give(frag, data), position: () => video.currentTime, segmentBytes: segmentBytes ?? 0, spent: () => this.side?.bytes ?? 0, current: type => type === 'audio' && this.hls.audioTrack >= 0 ? this.hls.audioTrack : null, parallel: maxParallel, maxParallel, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
       (type === 'main' ? this.hls.levels : this.hls.audioTracks)?.[level]?.details?.fragments }) : null;
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
       if (frag.type === 'main') emit('reserve', { sn: frag.sn, hit: entry ? (entry.data ? 'ready' : 'pending') : 'miss',
@@ -231,7 +232,7 @@ export class HlsJsBackend {
     // Not before the film itself is safe: what it needs next goes first on the link.
     this.sparing = sparing;
     // Subtitles too, once the viewer reads some: with none chosen, none is ever loaded.
-    if (this.reserve) this.side = new SideTracks({ fetch, position: () => video.currentTime, ahead: tv ? 120 : undefined, most: budget / 4,
+    if (this.reserve) this.side = new SideTracks({ fetch: (url, signal) => fetchBytes(url, signal, this.meter), position: () => video.currentTime, ahead: tv ? 120 : undefined, most: budget / 4,
       tracks: () => [...this.hls.audioTracks.filter((track, index) => index !== this.hls.audioTrack),
         ...this.hls.subtitleTrack < 0 ? [] : this.hls.subtitleTracks.filter((track, index) => index !== this.hls.subtitleTrack)].map(track => track.url),
       idle: () => !this.sparing && !this.reserve.urgent && this.reserve.seconds > SIDE_AFTER_SECONDS });
