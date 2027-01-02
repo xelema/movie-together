@@ -497,6 +497,8 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     catch (error) { Object.assign(movie, previous); done(); throw error; }
     return done;
   };
+  // The versions a preparation left behind, while they are being erased.
+  let erasing = Promise.resolve();
   const finishJob = (movie, done) => {
     try { store.save(movie); return true; }
     catch (error) { console.error(`[movie ${movie.id.slice(0, 8)}] enregistrement impossible : ${error.message}`); return false; }
@@ -525,6 +527,8 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
       let lastProgress = 0;
       const audio = req.body.audio ?? (movie.audio ?? []).map(track => track.index);
       const subtitles = req.body.subtitles ?? previousSubtitles(movie);
+      // The room they still take would be counted as missing.
+      await erasing;
       Object.assign(movie, await prepareMovie(store, movie, audio, subtitles, {
         // The second core belongs to the film somebody is watching.
         threads: hub.activity().playing ? 1 : settings.get('encodeThreads'), segmentSeconds: settings.get('segmentSeconds'),
@@ -551,7 +555,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     finally { delete movie.progress; saved = finishJob(movie, done); }
     // No viewer can reference a previous generation by now. They only go once the film on disk names
     // the new one: a restart in between must find it.
-    if (saved) for (const folder of old) await rm(folder, { recursive: true, force: true }).catch(error => console.warn(`[movie ${movie.id.slice(0, 8)}] ancienne version non effacée : ${error.message}`));
+    if (saved) erasing = Promise.all(old.map(folder => rm(folder, { recursive: true, force: true }).catch(error => console.warn(`[movie ${movie.id.slice(0, 8)}] ancienne version non effacée : ${error.message}`))));
   });
   app.patch('/api/movies/:id', admin, (req, res) => {
     const movie = jobs.idle(req.params.id);
