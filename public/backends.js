@@ -6,6 +6,7 @@ import { HLS_EVENTS, hlsErrorPayload, hlsEventPayload } from './hls-events.js';
 import { INACTIVITY_MS, Reserve, fetchBytes, reserveBudget, reserveLoader } from './reserve.js';
 import { isTv } from './device.js';
 import { SideTracks, sideLoader } from './side-tracks.js';
+import { openDisk } from './disk-store.js';
 
 // Native HLS lists chapters and metadata alongside subtitles in textTracks.
 const subtitleTracks = video => Array.from(video.textTracks ?? []).filter(track => ['subtitles', 'captions'].includes(track.kind));
@@ -203,6 +204,13 @@ export class HlsJsBackend {
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
       if (frag.type === 'main') emit('reserve', { sn: frag.sn, hit: entry ? (entry.data ? 'ready' : 'pending') : 'miss',
         s: Math.round(this.reserve.seconds), mb: Math.round(this.reserve.bytes / 1024 ** 2) });
+    });
+    // A computer or a phone can hold eight minutes of any film on disk. A TV's storage is too
+    // small and too fragile for it, until its self-test says otherwise (`movieDisk = 'on'`).
+    const wish = (() => { try { return localStorage.movieDisk; } catch { return null; } })();
+    if (this.reserve && wish !== 'off' && (!tv || wish === 'on')) openDisk(reason => emit('disk', { broken: reason })).then(disk => {
+      emit('disk', disk ? { kind: disk.kind, mbPerS: disk.speed } : { kind: 'memory' });
+      if (disk) this.reserve.useDisk(disk);
     });
     // startPosition lets a late joiner fetch the segment at the room position first, instead of the
     // opening minutes it would throw away after its first seek.

@@ -1,6 +1,9 @@
 // Two or three viewers in real browsers, each behind its own relay, and a probe that
 // samples every picture clock ten times a second. A freeze is what the probe saw stop,
 // whatever the application says of itself.
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { expect, test as base } from '@playwright/test';
 import { film } from './films.js';
 import { startRelay } from './relay.js';
@@ -66,14 +69,18 @@ export function freezesOf(samples, from = -Infinity, to = Infinity) {
 }
 export const total = freezes => Math.round(freezes.reduce((sum, freeze) => sum + freeze.seconds, 0) * 10) / 10;
 
-async function openViewer(browser, { relay, room, cookie, name, init, arrive = true, context: contextOptions }) {
-  const context = await browser.newContext({ locale: 'fr-FR', ...contextOptions });
+async function openViewer(browser, { relay, room, cookie, name, init, arrive = true, context: contextOptions, onDisk = false }) {
+  // A private window keeps its storage in memory: a real disk needs a real profile.
+  const profile = onDisk && await mkdtemp(path.join(os.tmpdir(), 'fluidity-profile-'));
+  const options = { locale: 'fr-FR', ...contextOptions };
+  const context = profile ? await browser.browserType().launchPersistentContext(profile, { ...base.info().project.use.launchOptions, headless: base.info().project.use.headless, ...options }) : await browser.newContext(options);
+  const close = async () => { await context.close(); if (profile) await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); };
   const [key, value] = cookie.split('=');
   await context.addCookies([{ name: key, value, domain: '127.0.0.1', path: '/' }]);
   await context.addInitScript(probe, SAMPLE_MS);
   if (init) await context.addInitScript(init);
   const page = await context.newPage();
-  const viewer = { name, context, page, relay, errors: [], requests: [], loading: new Set() };
+  const viewer = { name, context, page, relay, close, errors: [], requests: [], loading: new Set() };
   page.on('pageerror', error => viewer.errors.push(error.message));
   page.on('request', request => { const file = /\/media\/[^/]+\/([^?]+)/.exec(request.url())?.[1]; if (file) viewer.requests.push({ at: Date.now(), file }); });
   // What is on its way right now.
@@ -129,7 +136,7 @@ export const test = base.extend({
   // `evening({ film, names, play })`: a server, a room and its viewers, playing.
   evening: async ({ browser }, use) => {
     const open = [];
-    await use(async ({ film: name = 'long', names = ['A', 'B'], room: options, server: serverOptions, play = true, position = 0, ahead = 20, init } = {}) => {
+    await use(async ({ film: name = 'long', names = ['A', 'B'], room: options, server: serverOptions, play = true, position = 0, ahead = 20, init, onDisk } = {}) => {
       const movie = await film(name);
       const server = await startServer(serverOptions);
       open.push(() => server.stop());
@@ -139,8 +146,8 @@ export const test = base.extend({
         const relay = await startRelay(server.port);
         open.push(() => relay.close());
         if (more.link) relay.link(more.link);
-        const viewer = await openViewer(browser, { relay, room: bench.room, name: viewerName, cookie: await server.guest(bench.room.code), init, ...more });
-        open.push(() => viewer.context.close());
+        const viewer = await openViewer(browser, { relay, room: bench.room, name: viewerName, cookie: await server.guest(bench.room.code), init, onDisk, ...more });
+        open.push(() => viewer.close());
         bench.viewers.push(viewer);
         return viewer;
       };

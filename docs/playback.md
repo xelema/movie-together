@@ -555,8 +555,8 @@ pendant le silence. Une seconde avant la fin de cette couverture, elle s'arrête
 - Une commande porte son heure et n'est plus appliquée 5 s après.
 - Un départ reçu en retard ne fige plus la salle (`no-ack`) : il se rattrape.
 
-**Changer de langue.** La page garde d'avance les deux prochaines minutes des autres pistes audio
-(`public/side-tracks.js`), environ un pour cent du poids de l'image. Le rapport le signale
+**Changer de langue.** La page garde d'avance les prochaines minutes des autres pistes audio, et des
+sous-titres dès qu'on en lit (`public/side-tracks.js`), environ un pour cent du poids de l'image. Le rapport le signale
 (`switching`), et la salle n'y voit pas un manque de film pendant 5 s.
 
 Une page chargée avant ce changement garde les anciennes règles, dans la même salle.

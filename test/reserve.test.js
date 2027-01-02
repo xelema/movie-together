@@ -149,6 +149,103 @@ test('a full budget lets the past go first, then the farthest film, and keeps tw
   assert.deepEqual([...tv.entries.values()].map(({ frag }) => frag.sn), [1, 2]);
 });
 
+// A disk that answers when told to, and can break.
+const fakeDisk = () => {
+  const files = new Map(), log = [];
+  const disk = { broken: false, files, log, closed: false,
+    put: async (file, data) => { log.push(['put', file]); await tick(); if (disk.full) { disk.broken = true; throw new Error('full'); } files.set(file, data); },
+    get: async file => { log.push(['get', file]); await tick(); if (disk.unreadable || !files.has(file)) { disk.broken = true; throw new Error('unreadable'); } return files.get(file).slice(0); },
+    remove: file => { log.push(['remove', file]); files.delete(file); }, close: () => { disk.closed = true; } };
+  return disk;
+};
+const filled = async (t, { budget = 60 * MB, count = 100 } = {}) => {
+  const list = track('main', 0, count), disk = fakeDisk(), asked = [];
+  const state = { position: 0 };
+  const reserve = new Reserve({ budget, ahead: 200, behind: 40, parallel: 2, position: () => state.position, segmentBytes: 10 * MB, fragments: () => list,
+    fetch: async url => { asked.push(url); return new ArrayBuffer(10 * MB); } });
+  created.push(reserve);
+  const settle = async () => { for (let i = 0; i < 600; i++) await tick(); };
+  reserve.take(list[0]); reserve.useDisk(disk); await settle();
+  return { list, disk, asked, state, reserve, settle };
+};
+
+test('with a disk the whole window is held, and memory only what is about to be needed', async t => {
+  const { list, disk, asked, state, reserve, settle } = await filled(t);
+  assert.equal(asked.length, 49);
+  assert.ok(reserve.seconds >= 196, `${reserve.seconds} s`);
+  const inMemory = () => [...reserve.entries.values()].filter(({ data }) => data).map(({ frag }) => frag.sn);
+  assert.deepEqual(inMemory(), [1, 2]);
+  assert.ok(reserve.bytes <= 60 * MB);
+  assert.equal(reserve.coverage(4), 200);
+  // The next two are always in memory by the time they are asked for.
+  for (let sn = 1; sn < 16; sn++) { state.position = sn * 4; assert.ok(reserve.take(list[sn]).data, `segment ${sn}`); await settle(); }
+  // What is behind the window leaves the disk as well.
+  assert.ok(!disk.files.has('main-0-4')); assert.ok(disk.files.has('main-0-6'));
+  // Going back reads the disk, never the network.
+  asked.length = 0; state.position = 32;
+  const entry = reserve.take(list[8]);
+  assert.equal((await entry.promise).data.byteLength, 10 * MB);
+  assert.deepEqual(asked, []);
+  reserve.destroy(); assert.equal(disk.closed, true);
+});
+
+test('sound stays in memory beside the disk, unless it weighs too much for it', async () => {
+  for (const [weight, toDisk] of [[MB / 16, false], [MB, true]]) {
+    const lists = { main: track('main', 0, 60), audio: track('audio', 0, 60) }, disk = fakeDisk();
+    const reserve = new Reserve({ budget: 60 * MB, ahead: 200, position: () => 0, segmentBytes: 10 * MB, fragments: type => lists[type], fetch: async url => new ArrayBuffer(url.startsWith('main') ? 10 * MB : weight) });
+    created.push(reserve);
+    reserve.take(lists.main[0]); reserve.take(lists.audio[0]); reserve.useDisk(disk);
+    for (let i = 0; i < 900; i++) await tick();
+    assert.ok(reserve.seconds >= 190, `${reserve.seconds}`); assert.equal(reserve.coverage(4), 200);
+    assert.equal([...disk.files.keys()].some(name => name.startsWith('audio')), toDisk);
+  }
+});
+
+test('segments that fill the memory two by two still go to the disk', async () => {
+  for (const [budget, size] of [[96, 35], [128, 35], [96, 27]]) {
+    const list = track('main', 0, 40, 10), disk = fakeDisk();
+    let most = 0;
+    const reserve = new Reserve({ budget: budget * MB, ahead: 300, parallel: 1, position: () => 0, segmentBytes: size * MB, fragments: () => list, fetch: async () => { most = Math.max(most, reserve.bytes); return { byteLength: size * MB, slice: () => ({ byteLength: size * MB }) }; } });
+    created.push(reserve);
+    reserve.useDisk(disk);
+    reserve.take(list[0]); reserve.keep(list[0], { byteLength: size * MB, slice: () => ({ byteLength: size * MB }) });
+    reserve.refill(); for (let i = 0; i < 600; i++) await tick();
+    assert.ok(reserve.seconds >= 280, `${budget} MB for ${size} MB segments: ${reserve.seconds} s`);
+    assert.ok(most <= budget * MB, `${most / MB} MB`);
+  }
+});
+
+test('a disk that fills up or cannot be read back leaves the reserve in memory', async t => {
+  const full = await filled(t, { count: 30 });
+  full.disk.full = true; full.state.position = 24; full.reserve.take(full.list[6]); await full.settle();
+  // Everything was there already: the next write is for a film that goes on.
+  full.list.push(...track('main', 0, 60).slice(30)); full.reserve.refill(); await full.settle();
+  assert.equal(full.disk.broken, true);
+  // From then on, the same as without a disk: within the budget, and never short of the next two.
+  for (let sn = 7; sn < 45; sn++) {
+    full.state.position = sn * 4;
+    const entry = full.reserve.take(full.list[sn]);
+    if (entry) { await entry.promise.catch(() => {}); full.reserve.handed(entry); } else full.reserve.keep(full.list[sn], new ArrayBuffer(10 * MB));
+    await full.settle();
+    assert.ok(full.reserve.bytes <= 60 * MB, `${full.reserve.bytes / MB} MB after ${sn}`);
+  }
+  assert.ok([45, 46].every(sn => full.reserve.entries.get(full.list[sn].url)?.data));
+  const broken = await filled(t, { count: 100 });
+  broken.disk.unreadable = true;
+  const entry = broken.reserve.take(broken.list[20]);
+  await assert.rejects(entry.promise);
+  // All of it is as good as lost, and comes again from the network.
+  await broken.settle();
+  assert.ok(broken.asked.filter(url => url === 'main0_22').length > 1);
+  assert.ok([21, 22].every(sn => broken.reserve.entries.get(broken.list[sn].url)?.data));
+  // The loader then asks the network, as for anything it does not hold.
+  assert.equal(broken.reserve.take(broken.list[20]), null);
+  broken.disk.broken = true; broken.state.position = 80; await broken.settle();
+  broken.reserve.take(broken.list[21]); broken.reserve.refill(); await broken.settle();
+  assert.ok(broken.reserve.bytes <= 60 * MB);
+  assert.ok([...broken.reserve.entries.values()].filter(({ data }) => data).length >= 2);
+});
+
 test('a language chosen during an outage plays on from what was held of it, and so does the one left', async t => {
   const url = (level, sn) => `http://h/m/audio${level}_${sn}.m4s`, list = level => Array.from({ length: 200 }, (_, sn) => ({ url: url(level, sn), sn, level, type: 'audio', start: sn * 4, duration: 4 }));
   const lists = [list(0), list(1)], network = { down: false }, asked = [];

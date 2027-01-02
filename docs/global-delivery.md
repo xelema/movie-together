@@ -53,8 +53,23 @@ en arrière ne redemande rien au réseau. Ce que hls.js charge lui-même entre a
 | Seek | Ce qui sort de la nouvelle fenêtre est abandonné, un seek dans la fenêtre est immédiat |
 | Erreur | Le segment est oublié, le chargeur patient de `public/backends.js` le redemande sans fin, la réserve attend 5 s |
 | Blocage | Un téléchargement muet pendant 15 s est abandonné. S'il était attendu par hls.js, il repasse au chargeur patient |
-| Désactivation | `localStorage.movieReserve = 'off'` pour un navigateur |
+| Désactivation | `localStorage.movieReserve = 'off'` pour un navigateur, `localStorage.movieDisk = 'off'` pour le disque seul |
 | Hors champ | Safari en HLS natif (iPhone, iPad, Mac), qui gère seul son tampon |
+
+**Sur disque.** Huit minutes d'un film à 30 Mbit/s pèsent 1,8 Go, plus que ce qu'un onglet peut
+garder en mémoire. Un worker (`public/disk-worker.js`) écrit donc les segments dans le stockage du
+navigateur (OPFS, ou Cache Storage à défaut), jusqu'à 3 Gio. La mémoire ne garde que ce qui arrive
+et les deux segments qui suivent l'image, relus avant que hls.js les demande : une écriture ou une
+lecture lente ne le fait jamais attendre.
+
+- Ce que le navigateur annonce comme quota ne dit pas ce qu'il accorde. Le worker écrit et relit
+  8 Mio à l'ouverture, et s'en passe sous 10 Mio/s.
+- À la première erreur (disque plein, lecture impossible), la réserve retourne en mémoire pour le
+  reste du film. Ce qui manque est redemandé au réseau.
+- Chaque onglet a son dossier, tenu par un verrou du même nom. Un dossier sans verrou vient d'un
+  onglet fermé : le suivant qui s'ouvre l'efface. Quitter la séance efface le sien.
+- Une TV reste en mémoire : son stockage est petit et s'use. `localStorage.movieDisk = 'on'` l'y
+  autorise, si son autotest le justifie.
 
 Mesure d'une version antérieure (300 s devant, rien derrière), avec `scripts/benchmark-network.mjs seoul-evening pc 165 20` : film
 VP9 de 16,6 Mbit/s, trajet de 260 ms à 30 Mbit/s qui tombe à 4 Mbit/s
