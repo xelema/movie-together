@@ -40,6 +40,8 @@ vocabulaire partage.
   minutes derriere et huit devant, en memoire ou sur son disque, remise au lecteur sans reseau
   quand il la demande. Elle ne compte pas dans `minBuffer`, qui mesure le tampon
   reellement decodable.
+- **Prevision** : ce qu'un lecteur attend de sa connexion jusqu'a la fin du film : pret, une
+  attente conseillee, ou l'endroit ou le film manquerait.
 - **Freeze** : la seance fige sa position et repasse en `paused` ou `buffering`.
   Tout rapport anterieur est invalide : la preparation recommence a zero.
   Demander la lecture d'une seance en pause n'est pas un freeze : rien n'a bouge

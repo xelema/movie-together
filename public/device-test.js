@@ -60,7 +60,13 @@ async function quota(film, media) {
   try {
     await once(source, 'sourceopen');
     const buffer = source.addSourceBuffer(`video/mp4; codecs="${videoCodec(film.renditions[0].codecs)}"`);
-    const append = async data => { const at = performance.now(), done = once(buffer, 'updateend'); buffer.appendBuffer(data); await done; return performance.now() - at; };
+    const append = async data => {
+      const at = performance.now(), done = once(buffer, 'updateend');
+      // A full buffer refuses at once, and nobody waits for this any more.
+      done.catch(() => {});
+      buffer.appendBuffer(data); await done;
+      return performance.now() - at;
+    };
     await append(await media(`init_${film.renditions[0].streamIndex ?? 0}.mp4`));
     const segment = await media(`segment_${film.renditions[0].streamIndex ?? 0}_000000.m4s`);
     const times = [];

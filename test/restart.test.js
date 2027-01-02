@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { createApplication } from '../src/app.js';
 import { Room } from '../src/sync/room.js';
@@ -173,6 +175,22 @@ test('the probe rooms of the old file move to the new one, and stay readable by 
   await next.stop();
   assert.deepEqual(await kept(), []);
   assert.deepEqual((await bed.start()).hub.list(), []);
+});
+
+test('[F37] the server itself gives an old film its segment map when it starts', { timeout: 60_000 }, async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'boot-')), generation = '11111111-2222-4333-8444-555555555555', folder = path.join(dataDir, 'movies', MOVIE, generation);
+  await mkdir(folder, { recursive: true });
+  for (const [stream, count] of [[0, 3], [1, 2]]) {
+    await writeFile(path.join(folder, `stream_${stream}.m3u8`), `#EXTM3U\n${Array.from({ length: count }, (_, i) => `#EXTINF:4.000,\nsegment_${stream}_00000${i}.m4s`).join('\n')}\n#EXT-X-ENDLIST\n`);
+    for (let i = 0; i < count; i++) await writeFile(path.join(folder, `segment_${stream}_00000${i}.m4s`), Buffer.alloc(100 * (stream + 1) + i));
+  }
+  await writeFile(path.join(dataDir, 'movies', MOVIE, 'movie.json'), JSON.stringify({ id: MOVIE, title: 'Old', status: 'ready', duration: 12, durationMeasured: true, generation, audio: [{ index: 1 }], subtitles: [], renditions: [{ id: 'original', streamIndex: 0 }] }));
+  const server = spawn(process.execPath, [fileURLToPath(new URL('../src/server.js', import.meta.url))], { env: { ...process.env, DATA_DIR: dataDir, PORT: '0', ADMIN_PASSWORD: PASSWORD, APP_ORIGIN: '' }, stdio: 'ignore' });
+  t.after(async () => { const gone = new Promise(resolve => server.once('exit', resolve)); server.kill(); await gone; await rm(dataDir, { recursive: true, force: true, maxRetries: 5 }); });
+  const file = path.join(folder, 'segments.json'), deadline = Date.now() + 30_000;
+  let map = null;
+  while (!map && Date.now() < deadline) { map = await readFile(file, 'utf8').then(JSON.parse, () => null); await new Promise(resolve => setTimeout(resolve, 100)); }
+  assert.deepEqual(map?.tracks, [{ stream: 0, type: 'video', durations: [4, 4, 4], bytes: [100, 101, 102] }, { stream: 1, type: 'audio', durations: [4, 4], bytes: [200, 201] }]);
 });
 
 test('a slow download does not hold the stop until its end', async t => {

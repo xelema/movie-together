@@ -152,10 +152,10 @@ try {
     const movie = { id: randomUUID(), title: name }; store.save(movie);
     const args = ['-y', '-v', 'error', '-stream_loop', '-1', '-f', 'rawvideo', '-pixel_format', depth === 10 ? 'yuv420p10le' : 'yuv420p',
       '-video_size', `${width}x${height}`, '-framerate', '10', '-i', input, '-t', '1', '-c:v', codec, '-preset', 'ultrafast', '-threads', '2'];
-    // Les balises couleur doivent entrer dans le VUI x265 : sans elles ffprobe
+    // Les balises couleur doivent entrer dans le VUI x265 ou x264 : sans elles ffprobe
     // ne voit que la matrice et transfer retombe a bt709 (rendu passthrough).
     if (depth === 10) args.push('-x265-params', `pools=2:lossless=1:colorprim=${primaries}:transfer=${transfer}:colormatrix=${matrix}`);
-    else args.push('-crf', '1');
+    else args.push('-crf', '1', '-x264-params', `colorprim=${primaries}:transfer=${transfer}:colormatrix=${matrix}`);
     args.push('-color_primaries', primaries, '-color_trc', transfer, '-colorspace', matrix, '-color_range', 'tv', '-f', 'matroska', path.join(store.directory(movie.id), 'source'));
     await run(ffmpeg, args);
     const prepared = await prepareMovie(store, movie, [], []);
@@ -173,7 +173,7 @@ try {
   }
   const app = express();
   app.get('/', (_, res) => res.send('<!doctype html><style>body{margin:0;background:black}main{position:relative;width:512px}video{width:100%}canvas{position:absolute;inset:0;width:100%;height:100%}</style><main><video muted playsinline></video></main><script src="/hls.js"></script>'));
-  app.get('/hls.js', (_, res) => res.sendFile(path.resolve('node_modules/hls.js/dist/hls.js')));
+  app.get('/hls.js', (_, res) => res.sendFile('hls.js', { root: path.resolve('node_modules/hls.js/dist') }));
   app.use('/public', express.static(path.resolve('public')));
   for (const fixture of fixtures) app.use(`/${fixture.name}`, express.static(fixture.root));
   server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));

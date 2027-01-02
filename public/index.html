@@ -12,6 +12,8 @@
   <link rel="modulepreload" href="/backends.js">
   <link rel="modulepreload" href="/reserve.js">
   <link rel="modulepreload" href="/side-tracks.js">
+  <link rel="modulepreload" href="/disk-store.js">
+  <link rel="modulepreload" href="/forecast.js">
   <link rel="modulepreload" href="/color-renderer.js">
   <link rel="modulepreload" href="/telemetry.js">
   <link rel="modulepreload" href="/labels.js">
@@ -101,7 +103,7 @@
         <div class="video-stage">
           <video id="video" playsinline preload="auto" disablepictureinpicture disableremoteplayback></video>
           <div id="gecko-overlay-fix" aria-hidden="true"></div>
-          <div id="buffering-overlay" hidden><div class="playback-message"><span id="playback-spinner" class="spinner" aria-hidden="true"></span><span id="buffering-label" role="status" aria-live="polite"></span><button id="allow-sound" type="button" data-fr="Activer le son" data-ko="소리 켜기" data-vi="Bật âm thanh" hidden></button><button id="skip-member" type="button" class="ghost" hidden></button><button id="ask-pause" type="button" class="ghost" data-fr="Demander une pause" data-ko="일시정지 요청" data-vi="Xin tạm dừng" hidden></button></div></div>
+          <div id="buffering-overlay" hidden><div class="playback-message"><span id="playback-spinner" class="spinner" aria-hidden="true"></span><span id="buffering-label" role="status" aria-live="polite"></span><button id="allow-sound" type="button" data-fr="Activer le son" data-ko="소리 켜기" data-vi="Bật âm thanh" hidden></button><button id="skip-member" type="button" class="ghost" hidden></button><button id="ask-pause" type="button" class="ghost" data-fr="Demander une pause" data-ko="일시정지 요청" data-vi="Xin tạm dừng" hidden></button><button id="go-now" type="button" class="ghost" data-fr="Lancer quand même" data-ko="그래도 재생" data-vi="Cứ phát tiếp" hidden></button></div></div>
           <div id="playback-banner" role="status" aria-live="polite" hidden></div>
           <div id="bandwidth-badge" hidden></div>
           <button id="voice-mic" type="button" hidden><svg class="voice-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg><span class="voice-spectrogram" aria-hidden="true"><span class="voice-bar"></span><span class="voice-bar"></span><span class="voice-bar"></span><span class="voice-bar"></span></span></button>
@@ -128,7 +130,7 @@
         </div>
       </div>
       <div class="watch-info">
-        <div class="watch-film"><h1 id="movie-title"></h1><p id="movie-meta"></p></div>
+        <div class="watch-film"><h1 id="movie-title"></h1><p id="movie-meta"></p><p id="forecast" hidden></p></div>
         <div class="watch-presence">
           <h2 class="visually-hidden" data-fr="Participants" data-ko="참가자" data-vi="Người tham gia"></h2>
           <ul id="participants"></ul><span id="member-count"></span>

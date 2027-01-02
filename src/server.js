@@ -1,6 +1,6 @@
 import { createApplication } from './app.js';
 import { fileURLToPath } from 'node:url';
-import { refreshStaleProbes, measureDurations } from './media.js';
+import { refreshStaleProbes, measureDurations, completeSegmentMaps } from './media.js';
 import { createStore } from './storage.js';
 import { createVoiceService } from './voice.js';
 
@@ -29,6 +29,8 @@ const application = createApplication({
   voiceService: createVoiceService(),
 });
 application.server.listen(port, '0.0.0.0', () => console.log(`Movie Night écoute sur le port ${port}.`));
+// Weighing every segment of every old film takes a while, and nobody waits for it.
+completeSegmentMaps(store).catch(error => console.warn(`[movies] poids des segments : ${error.message}`));
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => {
   await application.close(); process.exit(0);
 });

@@ -28,4 +28,7 @@ if [ "$state" = busy ]; then
   printf '%s\n' "$value" > "$pending/$name"
   echo "::warning::production occupee : travail reporte, il repartira seul plus tard"
   echo "busy=true" >> "$GITHUB_OUTPUT"
+elif [ "$action" = ask ]; then
+  # This work goes on now: whatever waited under its name is out of date.
+  rm -f -- "${pending:?}/${name:?}"
 fi

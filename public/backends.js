@@ -3,10 +3,11 @@
 // Each owns track enumeration, track selection, fatal-error recovery and the
 // media-PTS anchor (timelineOffset) that maps séance positions onto media time.
 import { HLS_EVENTS, hlsErrorPayload, hlsEventPayload } from './hls-events.js';
-import { INACTIVITY_MS, Reserve, fetchBytes, reserveBudget, reserveLoader } from './reserve.js';
+import { AHEAD_SECONDS, INACTIVITY_MS, Reserve, fetchBytes, reserveBudget, reserveLoader } from './reserve.js';
 import { isTv } from './device.js';
 import { SideTracks, sideLoader } from './side-tracks.js';
 import { openDisk } from './disk-store.js';
+import { LinkMeter } from './forecast.js';
 
 // Native HLS lists chapters and metadata alongside subtitles in textTracks.
 const subtitleTracks = video => Array.from(video.textTracks ?? []).filter(track => ['subtitles', 'captions'].includes(track.kind));
@@ -49,24 +50,27 @@ const keepTrying = (config, count, timeout, response, retry) => retry || timeout
 const errorRetry = { maxNumRetry: Infinity, retryDelayMs: 1000, maxRetryDelayMs: 4000, shouldRetry: keepTrying };
 // A timeout has already cost its wait.
 const timeoutRetry = { maxNumRetry: Infinity, retryDelayMs: 0, maxRetryDelayMs: 0, shouldRetry: keepTrying };
-export const patientLoader = (Base, watch = {}) => class PatientLoader extends Base {
+export const patientLoader = (Base, watch = {}, meter = null) => class PatientLoader extends Base {
   load(context, config, callbacks) {
-    const settled = name => callbacks[name] && ((...args) => { watch.settle?.(this, name === 'onSuccess'); return callbacks[name](...args); });
+    const settled = name => callbacks[name] && ((...args) => { meter?.stop(context.url); watch.settle?.(this, name === 'onSuccess'); return callbacks[name](...args); });
+    meter?.start(context.url);
     super.load(context, { ...config, loadPolicy: { ...config.loadPolicy, errorRetry, timeoutRetry } },
       { ...callbacks, onSuccess: settled('onSuccess'), onError: settled('onError') });
   }
   retry(config) {
     const status = this.loader?.status;
     super.retry(config);
+    meter?.start(this.context.url);
     watch.retry?.(this, this.context, this.stats.retry, status);
   }
   // A 35 MB segment on a slow link is long, not stuck: only silence counts.
   arm() { clearTimeout(this.requestTimeout); this.requestTimeout = setTimeout(() => this.loadtimeout(), INACTIVITY_MS); }
-  loadprogress(event) { super.loadprogress(event); this.arm(); }
+  loadprogress(event) { super.loadprogress(event); this.arm(); meter?.progress(this.context.url, event.loaded); }
   // hls.js arms its limit on the whole load when the headers arrive: replaced there too.
   readystatechange() { super.readystatechange(); if ([2, 3].includes(this.loader?.readyState)) this.arm(); }
-  abort() { watch.settle?.(this, false); super.abort(); }
-  destroy() { watch.settle?.(this, false); super.destroy(); }
+  forget() { watch.settle?.(this, false); if (this.context) meter?.stop(this.context.url); }
+  abort() { this.forget(); super.abort(); }
+  destroy() { this.forget(); super.destroy(); }
 };
 
 // What the patient loads still wait for. A file that keeps failing while others arrive, or
@@ -192,13 +196,14 @@ export class HlsJsBackend {
     this.mediaRecoveries = 0; this.recoveredAt = -Infinity;
     const emit = (type, fields) => { try { onEvent?.(type, fields); } catch { } };
     this.loads = new LoadWatch((context, tries) => emit('retrying', { file: String(context?.url ?? '').split('/').pop().slice(0, 80), n: tries }));
-    const Loader = window.Hls.DefaultConfig?.loader && sideLoader(patientLoader(window.Hls.DefaultConfig.loader, this.loads), () => this.side);
+    this.meter = new LinkMeter();
+    const Loader = window.Hls.DefaultConfig?.loader && sideLoader(patientLoader(window.Hls.DefaultConfig.loader, this.loads, this.meter), () => this.side);
     const off = (() => { try { return localStorage.movieReserve === 'off'; } catch { return false; } })();
     const memory = globalThis.navigator?.deviceMemory, tv = isTv();
     const budget = off ? 0 : reserveBudget(memory, isMobileDevice(), tv);
     const maxParallel = tv || memory < 2 ? 1 : 2;
     // Another language may have been downloaded already: no network is needed for it.
-    const fetch = (url, signal) => { const held = this.side?.take(url); return held ? Promise.resolve(held) : fetchBytes(url, signal); };
+    const fetch = (url, signal) => { const held = this.side?.take(url); return held ? Promise.resolve(held) : fetchBytes(url, signal, this.meter); };
     this.reserve = Loader && budget ? new Reserve({ budget, fetch, spare: (frag, data) => this.side?.give(frag, data), position: () => video.currentTime, segmentBytes: segmentBytes ?? 0, spent: () => this.side?.bytes ?? 0, current: type => type === 'audio' && this.hls.audioTrack >= 0 ? this.hls.audioTrack : null, parallel: maxParallel, maxParallel, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
       (type === 'main' ? this.hls.levels : this.hls.audioTracks)?.[level]?.details?.fragments }) : null;
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
@@ -227,7 +232,7 @@ export class HlsJsBackend {
     // Not before the film itself is safe: what it needs next goes first on the link.
     this.sparing = sparing;
     // Subtitles too, once the viewer reads some: with none chosen, none is ever loaded.
-    if (this.reserve) this.side = new SideTracks({ position: () => video.currentTime, ahead: tv ? 120 : undefined, most: budget / 4,
+    if (this.reserve) this.side = new SideTracks({ fetch: (url, signal) => fetchBytes(url, signal, this.meter), position: () => video.currentTime, ahead: tv ? 120 : undefined, most: budget / 4,
       tracks: () => [...this.hls.audioTracks.filter((track, index) => index !== this.hls.audioTrack),
         ...this.hls.subtitleTrack < 0 ? [] : this.hls.subtitleTracks.filter((track, index) => index !== this.hls.subtitleTrack)].map(track => track.url),
       idle: () => !this.sparing && !this.reserve.urgent && this.reserve.seconds > SIDE_AFTER_SECONDS });
@@ -300,6 +305,27 @@ export class HlsJsBackend {
   // How far the film can play without the network from `end`, where the decodable buffer stops:
   // what the reserve holds right after it, for the track that runs out first.
   coverage(end) { return this.reserve?.coverage(end) ?? end; }
+  // What a simulation of the film needs (see forecast.js): every segment still to play on the
+  // tracks chosen, with the bytes that have yet to come. `end`: where the decodable buffer stops.
+  outlook(map, end) {
+    const { rate } = this.meter, { hls, reserve } = this, position = this.video.currentTime;
+    if (!map || !rate) return null;
+    const segments = [];
+    for (const track of [hls.levels[Math.max(0, hls.loadLevel)], hls.audioTracks[hls.audioTrack]]) {
+      const list = track?.details?.fragments;
+      if (!track) continue;
+      const stream = Number(/stream_(\d+)\.m3u8/.exec(track.uri ?? track.url)?.[1]), weights = map.tracks.find(other => other.stream === stream)?.bytes;
+      if (!list?.length || !weights) return null;
+      for (const { url, sn, start, duration } of list) {
+        const bytes = weights[sn - list[0].sn] ?? 0, until = start + duration;
+        if (until > position) segments.push({ start, end: until, bytes, left: until <= end + 0.1 || reserve?.has(url) ? 0 : Math.max(0, bytes - this.meter.partial(url)) });
+      }
+    }
+    segments.sort((a, b) => a.start - b.start);
+    return { segments, position, rate, ...(reserve ? { room: reserve.room, ahead: AHEAD_SECONDS, lanes: reserve.maxParallel } : { room: hls.config.maxBufferSize, ahead: hls.config.maxBufferLength }) };
+  }
+  // Nothing more is being loaded: what is held is all that will be.
+  get full() { return this.meter.idleMs > 1000 && !this.reserve?.resting; }
   // Null when every load goes through, 'retrying' while some wait for the network, 'stuck' when
   // one file keeps failing although others arrive.
   get trouble() { return this.loads.trouble; }

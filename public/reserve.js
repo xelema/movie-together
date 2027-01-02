@@ -7,7 +7,8 @@ const MB = 1024 ** 2;
 const KINDS = ['main', 'audio'];
 const RETRY_AFTER_ERROR_MS = 5000;
 // Film kept ahead of the picture and behind it, and how many segments load at once.
-const AHEAD_SECONDS = 480, BEHIND_SECONDS = 120, PARALLEL = 2;
+export const AHEAD_SECONDS = 480;
+const BEHIND_SECONDS = 120, PARALLEL = 2;
 const NEXT_SECONDS = 15;
 // Whatever the budget, the next two segments have a place: with less, a small MSE buffer runs
 // dry between two of them.
@@ -30,19 +31,20 @@ export const reserveBudget = (memoryGb, mobile = false, tv = false) => tv ? (mem
 const ready = entry => Boolean(entry && (entry.data || entry.onDisk));
 const fileName = ({ type, level, sn }) => `${type}-${level}-${sn}`;
 
-export const fetchBytes = (url, signal) => new Promise((resolve, reject) => {
+// `meter` is told of the bytes as they come (see forecast.js).
+export const fetchBytes = (url, signal, meter) => new Promise((resolve, reject) => {
   const request = new XMLHttpRequest();
   let timer;
-  const fail = (message, name = 'Error') => { clearTimeout(timer); reject(Object.assign(new Error(message), { name })); };
+  const fail = (message, name = 'Error') => { clearTimeout(timer); meter?.stop(url); reject(Object.assign(new Error(message), { name })); };
   const arm = () => { clearTimeout(timer); timer = setTimeout(() => { fail('silent download'); request.abort(); }, INACTIVITY_MS); };
   request.open('GET', url);
   request.responseType = 'arraybuffer';
-  request.onprogress = arm;
+  request.onprogress = event => { arm(); meter?.progress(url, event.loaded); };
   request.onerror = () => fail('network error');
   request.onabort = () => fail('aborted', 'AbortError');
-  request.onload = () => { clearTimeout(timer); request.status >= 200 && request.status < 300 ? resolve(request.response) : fail(`HTTP ${request.status}`); };
+  request.onload = () => { clearTimeout(timer); meter?.stop(url); request.status >= 200 && request.status < 300 ? resolve(request.response) : fail(`HTTP ${request.status}`); };
   signal?.addEventListener('abort', () => request.abort(), { once: true });
-  arm(); request.send();
+  arm(); meter?.start(url); request.send();
 });
 
 export class Reserve {
@@ -71,6 +73,12 @@ export class Reserve {
   // A download under way takes its place at once: counted only when it lands, two segments of
   // 35 MB used to come on top of the budget.
   get bytes() { let total = this.spent(); for (const entry of this.entries.values()) total += entry.data || entry.reading ? entry.bytes : entry.onDisk ? 0 : this.heaviest[entry.frag.type]; return total; }
+
+  has(url) { return ready(this.entries.get(url)); }
+  // Bytes the whole window may weigh. Segments too heavy to go through the memory never reach the disk.
+  get room() { return this.disk && !this.disk.broken && this.budget >= 2 * this.heaviest.main ? DISK_BYTES : this.budget - this.spent(); }
+  // Resting after a failure: nothing comes, and more will.
+  get resting() { return this.now() < this.pausedUntil; }
 
   // Seconds ready in a row after what hls.js last asked for, on the video track.
   get seconds() {
@@ -110,6 +118,8 @@ export class Reserve {
     if (!reserved(frag)) return null;
     // Another language: hls.js throws away what it had of the last one.
     if (this.anchors[frag.type]?.level !== frag.level) this.delivered[frag.type].clear();
+    // It asks for it: it does not have it any more.
+    this.delivered[frag.type].delete(frag.url);
     this.anchors[frag.type] = frag;
     const entry = this.entries.get(frag.url) ?? null;
     if (!entry) { this.misses++; this.trim(); return null; }

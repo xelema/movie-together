@@ -57,6 +57,8 @@ export class Room {
     this.deserted = null; this.lastSeen = null;
     // Until when the viewers of a room restored after a restart are waited for.
     this.patientUntil = null;
+    // Somebody asked to start without waiting for more film in hand.
+    this.rushed = false;
   }
 
   // Everything another run of the server needs to go on with this film. Times on the server's
@@ -115,7 +117,7 @@ export class Room {
   // the reserve the current phase requires. One definition, shared by tick() and memberStatus().
   healthy(member, reserve, position, time) {
     const { report } = member;
-    if (!report?.ready) return false;
+    if (!report?.ready && !(this.rushed && report?.gathering)) return false;
     if (!this.fresh(member, time)) return this.coasting(member, position, time);
     return report.bufferedUntil >= this.required(position, reserve) ||
       (this.phase === 'playing' && member.switchingAt !== null && time - member.switchingAt < SWITCHING_MS);
@@ -126,7 +128,7 @@ export class Room {
   // out, a second early. An older page stops by itself as soon as it is cut off.
   coasting(member, position, time) {
     const { report } = member;
-    return member.v2 && this.phase === 'playing' && !!report?.ready && time - report.receivedAt < this.outageMax &&
+    return member.v2 && this.phase === 'playing' && !!(report?.ready || report?.gathering) && time - report.receivedAt < this.outageMax &&
       (report.coverUntil ?? report.bufferedUntil) >= this.required(position, 1);
   }
 
@@ -183,7 +185,7 @@ export class Room {
     const reason = !waiting ? null : !report ? 'no-report' : !fresh ? 'stale-report'
       : !report.ready ? 'not-ready' : !buffered ? 'low-buffer' : 'misaligned';
     // Seconds of buffer ahead of the shared position vs what the room requires.
-    return { waiting, ...(member.catching ? { catching: true } : {}), ...(member.failed ? { failed: true } : {}), reason, blockers: report?.blockers ?? [], failure: report?.failure ?? null,
+    return { waiting, ...(member.catching ? { catching: true } : {}), ...(member.failed ? { failed: true } : {}), reason, blockers: report?.blockers ?? [], failure: report?.failure ?? null, ...(member.outlook ? { outlook: member.outlook } : {}), ...(waiting && report?.gathering ? { gathering: true } : {}),
       buffered: report ? report.bufferedUntil - position : 0,
       needed: this.required(position, reserve) - position };
   }
@@ -198,6 +200,7 @@ export class Room {
 
   freeze(cause = 'unknown', stuck = []) {
     this.cause = cause;
+    this.rushed = false;
     this.stuck = stuck;
     this.patientUntil = null;
     this.position = this.positionAt();
@@ -285,6 +288,15 @@ export class Room {
     return { snapshot: this.snapshot(), changed: true };
   }
 
+  // After a shortage a page asks to gather some film before the room starts again. Anybody in
+  // the room may find the wait too long.
+  rush() {
+    if (this.phase !== 'buffering') return { snapshot: this.snapshot(), changed: false };
+    this.rushed = true;
+    this.tick();
+    return { snapshot: this.snapshot(), changed: true };
+  }
+
   // `superseded`: the person is still here behind another socket of the same
   // session (a reconnect whose predecessor never closed, a second tab). Only
   // their old member goes: playback is not theirs to stop, and the readiness of
@@ -331,6 +343,7 @@ export class Room {
   command(id, { epoch, type, position, member }) {
     this.requireMember(id);
     if (type === 'skip') return this.skip(member);
+    if (type === 'go') return this.rush();
     this.abandoned = false;
     // Pause remains effective even if the sender has not received the latest epoch.
     if (epoch !== this.epoch && type !== 'pause') return { snapshot: this.snapshot(), changed: false };
@@ -358,7 +371,7 @@ export class Room {
     return { snapshot: this.snapshot(), changed: true };
   }
 
-  report(id, { epoch, sequence, position, bufferedUntil, bufferedStart = null, coverUntil = null, switching = false, ready, ackStartsAt = null, blockers = null, failure = null, rtt = null }) {
+  report(id, { epoch, sequence, position, bufferedUntil, bufferedStart = null, coverUntil = null, switching = false, ready, ackStartsAt = null, blockers = null, failure = null, rtt = null, outlook = null }) {
     const member = this.requireMember(id);
     if (this.silent(member, this.now())) member.returning = true;
     member.heardAt = this.now();
@@ -378,11 +391,13 @@ export class Room {
       !Number.isFinite(bufferedUntil) || bufferedUntil < position || bufferedUntil > bound || typeof ready !== 'boolean' ||
       (ackStartsAt !== null && ackStartsAt !== this.startsAt) ||
       (blockers !== null && (!Array.isArray(blockers) || blockers.length > 12 || blockers.some(name => typeof name !== 'string' || name.length > 40))) ||
+      (outlook !== null && !(['ready', 'wait', 'risk'].includes(outlook?.state) && Number.isSafeInteger(outlook.minutes) && outlook.minutes >= 0 && outlook.minutes < 100_000)) ||
       (failure !== null && (typeof failure !== 'string' || failure.length > 200))) {
       throw new RangeError('Invalid playback report');
     }
     member.sequence = sequence;
     member.lastPosition = position;
+    member.outlook = outlook && { state: outlook.state, minutes: outlook.minutes };
     // Outlives the report: a pause wipes those, and mends no film.
     member.failed = failure !== null;
     // A number per change: each one has its own five seconds.
@@ -390,6 +405,7 @@ export class Room {
     else if (member.switching !== switching || member.switchingAt === null) member.switchingAt = this.now();
     member.switching = switching;
     member.report = { position, bufferedUntil, bufferedStart, coverUntil, ready, ackStartsAt, receivedAt: this.now(),
+      gathering: !ready && blockers?.length === 1 && blockers[0] === 'ahead',
       rtt: Number.isFinite(rtt) && rtt >= 0 ? rtt : null,
       blockers: blockers?.map(cleanText) ?? null, failure: failure === null ? null : cleanText(failure) };
     if (ready && Math.abs(position - this.positionAt()) <= IN_STEP) member.astray = false;

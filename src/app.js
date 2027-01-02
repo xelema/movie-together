@@ -497,6 +497,8 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     catch (error) { Object.assign(movie, previous); done(); throw error; }
     return done;
   };
+  // The versions a preparation left behind, while they are being erased.
+  let erasing = Promise.resolve();
   const finishJob = (movie, done) => {
     try { store.save(movie); return true; }
     catch (error) { console.error(`[movie ${movie.id.slice(0, 8)}] enregistrement impossible : ${error.message}`); return false; }
@@ -525,6 +527,8 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
       let lastProgress = 0;
       const audio = req.body.audio ?? (movie.audio ?? []).map(track => track.index);
       const subtitles = req.body.subtitles ?? previousSubtitles(movie);
+      // The room they still take would be counted as missing.
+      await erasing;
       Object.assign(movie, await prepareMovie(store, movie, audio, subtitles, {
         // The second core belongs to the film somebody is watching.
         threads: hub.activity().playing ? 1 : settings.get('encodeThreads'), segmentSeconds: settings.get('segmentSeconds'),
@@ -551,7 +555,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     finally { delete movie.progress; saved = finishJob(movie, done); }
     // No viewer can reference a previous generation by now. They only go once the film on disk names
     // the new one: a restart in between must find it.
-    if (saved) for (const folder of old) await rm(folder, { recursive: true, force: true }).catch(error => console.warn(`[movie ${movie.id.slice(0, 8)}] ancienne version non effacée : ${error.message}`));
+    if (saved) erasing = Promise.all(old.map(folder => rm(folder, { recursive: true, force: true }).catch(error => console.warn(`[movie ${movie.id.slice(0, 8)}] ancienne version non effacée : ${error.message}`))));
   });
   app.patch('/api/movies/:id', admin, (req, res) => {
     const movie = jobs.idle(req.params.id);
@@ -732,11 +736,11 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     req.socket?.setKeepAlive?.(true, 1000);
     const movie = getMovie(req.params.id);
     if (!req.session.admin && ![...req.session.rooms].some(id => hub.get(id)?.movieId === movie.id)) throw fail(403, 'Accès au film refusé.');
-    if (movie.status !== 'ready' || !/^(master(?:_original|_compatible)?|stream_\d+|sub_[a-f0-9-]+(?:_original|_compatible)?)\.m3u8$|^(init_\d+\.mp4|segment_\d+_\d+\.m4s|sub_[a-f0-9-]+(?:_original|_compatible)?\.vtt)$/.test(req.params.file)) throw fail(404, 'Média introuvable.');
+    if (movie.status !== 'ready' || !/^(master(?:_original|_compatible)?|stream_\d+|sub_[a-f0-9-]+(?:_original|_compatible)?)\.m3u8$|^(init_\d+\.mp4|segment_\d+_\d+\.m4s|sub_[a-f0-9-]+(?:_original|_compatible)?\.vtt|segments\.json)$/.test(req.params.file)) throw fail(404, 'Média introuvable.');
     res.set('Cache-Control', 'private, no-store');
     const ext = path.extname(req.params.file);
     const directory = path.join(store.directory(movie.id), movie.generation);
-    if (ext === '.m4s' || ext === '.mp4' || ext === '.vtt') {
+    if (ext === '.m4s' || ext === '.mp4' || ext === '.vtt' || ext === '.json') {
       // Incident : une réparation in-place a réécrit les octets de segments
       // déjà publiés sans changer de génération ; l'ETag de génération validait
       // encore et les navigateurs rejouaient leur copie périmée (304, ~300
@@ -749,7 +753,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
       res.set('Cache-Control', 'private, no-cache');
       res.set('ETag', `"${tag}-${req.params.file}"`);
     }
-    res.type(({ '.m3u8': 'application/vnd.apple.mpegurl', '.m4s': 'video/mp4', '.vtt': 'text/vtt', '.mp4': 'video/mp4' })[ext]);
+    res.type(({ '.m3u8': 'application/vnd.apple.mpegurl', '.m4s': 'video/mp4', '.vtt': 'text/vtt', '.mp4': 'video/mp4', '.json': 'application/json' })[ext]);
     const started = Date.now();
     res.sendFile(req.params.file, { root: directory }, error => {
       // Une ligne par requête seulement (LOG_MEDIA=1), jamais par byte.

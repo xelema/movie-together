@@ -246,6 +246,8 @@ entière reste sans journal.
   échecs de suite, `works: false` : elle n'est plus utilisée.
 - `disk` : où la réserve garde ses segments : `{kind, mbPerS}` à l'ouverture (`opfs`, `cache` ou
   `memory`), puis `{broken}` si le disque lâche, avec la raison.
+- `forecast` : ce que le lecteur attend de la suite du film, à chaque changement : `{state, minutes,
+  mbps}`. `minutes` est l'attente conseillée (`wait`) ou la minute du film où il manquerait (`risk`).
 - `device-test` : résultats de la page d'autotest (`/device-test.html`) : `{identity, quota,
   speed, seekMs, playMs, link, storage, memory}`, ou `{died}` avec l'étape qui a tué la page la
   fois d'avant.

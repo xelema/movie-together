@@ -552,6 +552,8 @@ pendant le silence. Une seconde avant la fin de cette couverture, elle s'arrête
   rattrapage. Refusé si personne d'autre n'est prêt.
 - Si plus personne de connecté ne regarde, la salle s'arrête, et repart là où le premier revenu
   s'était arrêté.
+- Plus personne, et les places expirent : la salle revient où le plus avancé de ses spectateurs
+  était quand on l'a entendu pour la dernière fois. Une page qui a continué seule dit où elle en est.
 - Une commande porte son heure et n'est plus appliquée 5 s après.
 - Un départ reçu en retard ne fige plus la salle (`no-ack`) : il se rattrape.
 
@@ -560,6 +562,34 @@ sous-titres dès qu'on en lit (`public/side-tracks.js`), environ un pour cent du
 (`switching`), et la salle n'y voit pas un manque de film pendant 5 s.
 
 Une page chargée avant ce changement garde les anciennes règles, dans la même salle.
+
+## Savoir avant le film si ça tiendra
+
+Quand la connexion est plus lente que le film, aucune réserve ne suffit : il faut attendre avant de
+lancer, et savoir combien. Le lecteur joue donc la suite du film à l'avance, toutes les deux secondes
+(`public/forecast.js`), et affiche sous le titre « Prêt pour tout le film », « Attendre N min avant
+de lancer » ou « Risque de coupure vers 1 h 12 ». Chacun voit aussi la prévision des autres.
+
+- **Le poids du film** vient de `segments.json`, écrit à la préparation à côté des playlists : durée
+  et poids de chaque segment vidéo et audio. Les anciens films le reçoivent au démarrage du serveur
+  (`completeSegmentMaps`). Un passage lourd est donc vu d'avance, pas lissé dans une moyenne.
+- **Le débit** est celui des octets qui arrivent vraiment, tous téléchargements confondus
+  (`LinkMeter`), par tranches de 5 s sur 3 min. La valeur retenue est tenue pendant quatre
+  cinquièmes du temps. Un silence de plus d'une seconde est une coupure, pas une lenteur : il ne
+  compte pas. L'estimation de hls.js ne sert pas, la réserve lui fait croire à un réseau très rapide.
+- **La simulation** charge les segments comme la réserve, deux à la fois qui se partagent le lien
+  (celui dont l'image a besoin arrive donc plus tard que seul), dans la limite de ce que l'appareil peut garder,
+  et cherche le premier qui arriverait trop tard pour laisser `lowBuffer` secondes d'avance. « Attendre »
+  n'est proposé que si une attente suffit. Sinon le film s'arrêtera, et l'heure annoncée est celle
+  d'un départ immédiat.
+
+**Après un manque de film**, repartir avec `minBuffer` secondes arrêterait la salle à nouveau
+aussitôt. Si la prévision annonce un autre arrêt dans les cinq minutes, le lecteur à court demande un
+peu d'avance (bloqueur `ahead`, 90 s au plus) tant que des segments arrivent. Ce bloqueur est le seul
+que la salle accepte d'ignorer : « Lancer quand même » (commande `go`) fait repartir tout le monde,
+jusqu'au prochain arrêt.
+
+Sur Safari en HLS natif, le lecteur ne voit pas les téléchargements et n'annonce rien.
 
 ## Un redémarrage du serveur ne se voit pas
 

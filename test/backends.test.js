@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Reserve } from '../public/reserve.js';
 import { codecPlayable, pinSubtitleModes, releaseSubtitlePlaceholders, SUBTITLE_PLACEHOLDER, HlsJsBackend, nativeHls, supportsMime, floorForwardBuffer, isMobileDevice } from '../public/backends.js';
 
 // The adapter watches the media element for the subtitle <track> nodes hls.js
@@ -13,6 +14,26 @@ const stubMutationObserver = hooks => {
   };
   return () => { saved === undefined ? delete globalThis.MutationObserver : globalThis.MutationObserver = saved; };
 };
+
+test('the outlook lists what is left to play, and what of it is already here', async t => {
+  const list = (type, count, duration) => Array.from({ length: count }, (_, i) => ({ url: `${type}${i}`, sn: i + 1, level: 0, type, start: i * duration, duration }));
+  const main = list('main', 5, 4), audio = list('audio', 10, 2);
+  const reserve = new Reserve({ budget: 1e9, fragments: type => type === 'main' ? main : audio, position: () => 5, fetch: () => new Promise(() => {}) });
+  t.after(() => reserve.destroy());
+  reserve.anchors = { main: main[1], audio: audio[3] }; reserve.keep(main[2], new ArrayBuffer(300));
+  const backend = Object.assign(Object.create(HlsJsBackend.prototype), { reserve, video: { currentTime: 5 }, meter: { rate: 100, partial: url => url === 'main3' ? 150 : 0 },
+    hls: { loadLevel: 0, levels: [{ uri: 'http://h/stream_0.m3u8', details: { fragments: main } }], audioTrack: 1, audioTracks: [{}, { url: 'http://h/stream_2.m3u8', details: { fragments: audio } }] } });
+  const map = { version: 1, tracks: [{ stream: 0, type: 'video', bytes: [100, 200, 300, 400, 500] }, { stream: 1, type: 'audio', bytes: Array(10).fill(1) }, { stream: 2, type: 'audio', bytes: Array(10).fill(20) }] };
+  const { segments, position, rate, ahead } = backend.outlook(map, 8);
+  assert.deepEqual([position, rate, ahead], [5, 100, 480]);
+  const left = type => segments.filter(({ bytes }) => type === 'audio' ? bytes === 20 : bytes !== 20).map(segment => [segment.start, segment.left]);
+  // In the buffer, in the reserve, half way, not at all.
+  assert.deepEqual(left('main'), [[4, 0], [8, 0], [12, 250], [16, 500]]);
+  assert.deepEqual(left('audio'), [[4, 0], [6, 0], [8, 20], [10, 20], [12, 20], [14, 20], [16, 20], [18, 20]]);
+  // Nothing to say without the weights of the track that plays, or a speed.
+  assert.equal(backend.outlook({ tracks: map.tracks.slice(0, 2) }, 8), null);
+  backend.meter.rate = null; assert.equal(backend.outlook(map, 8), null);
+});
 
 test('codecPlayable blocks a video codec the device rejects', () => {
   assert.equal(codecPlayable({ codec: 'hevc' }, () => false), false);

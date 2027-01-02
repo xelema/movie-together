@@ -575,6 +575,33 @@ test('a restarted server is read on its own clock, even if the first connection 
   assert.equal(player.state.epoch, 4);
 });
 
+test('the page that ran short gathers film before it is ready again, and no other', t => {
+  for (const [ahead, gathers, cause] of [[4, true, 'low-buffer'], [40, false, 'low-buffer'], [4, false, 'seek']]) {
+    const { video, create } = fakeDom(t);
+    const { player, sent } = create();
+    inStep(player, video, { ahead });
+    // Half the speed of the film, ten minutes to go.
+    const segments = Array.from({ length: 150 }, (_, i) => ({ start: i * 4, end: i * 4 + 4, bytes: 400, left: 400 }));
+    let lead = ahead, full = false;
+    player.movie = { id: 'movie' }; player.map = { version: 1, tracks: [] };
+    player.backend = { coverage: end => end, meter: { rate: 50 }, get full() { return full; }, outlook: () => ({ segments: segments.filter(({ end }) => end > video.currentTime).map(segment => segment.end <= video.currentTime + lead ? { ...segment, left: 0 } : segment), position: video.currentTime, rate: 50 }) };
+    player.report();
+    // A segment lands before the room is heard: too late, it has stopped.
+    lead = 12; video.buffered = { length: 1, start: () => 0, end: () => video.currentTime + lead };
+    deliver(player, { epoch: 5, phase: 'buffering', position: video.currentTime, startsAt: null, duration: 1000, cause });
+    const last = () => { player.forecastAt = -Infinity; player.foresee(); player.report(); return sent.filter(message => message.type === 'report').at(-1); };
+    assert.deepEqual([last().ready, last().blockers], gathers ? [false, ['ahead']] : [true, undefined], `${ahead} s, ${cause}`);
+    assert.equal(last().outlook.state, 'wait');
+    if (!gathers) continue;
+    // Nothing more comes in, or there is enough: ready.
+    full = true; assert.equal(last().ready, true); full = false; assert.equal(last().ready, false);
+    lead = 91; assert.equal(last().ready, true); lead = 12;
+    // Started all the same: the page follows, and the next stop is judged anew.
+    deliver(player, { epoch: 5, phase: 'playing', position: video.currentTime, startsAt: performance.now(), duration: 1000 });
+    assert.equal(last().blockers?.includes('ahead') ?? false, false);
+  }
+});
+
 test('a seek lost on the way does not block the next ones, and is never sent later', async t => {
   const advance = virtualTime(t);
   const { video, create } = fakeDom(t);
