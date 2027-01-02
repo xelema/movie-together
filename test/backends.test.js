@@ -240,12 +240,13 @@ test('the adapter floors hls.js just over the reserve, and follows a new reserve
   }
 });
 
-// A first outage spends the fatal-error recovery; once the stream has played
-// healthily for a while the budget is back, so a second outage later in the
-// film recovers the same way instead of failing the viewer for the rest of the
-// séance. A fragment buffered right after a recovery does not refill it: a
-// deterministic decode error must still end in a failure, not a loop.
-test('a healthy stretch restores the fatal-error recovery budget', () => {
+// A first decode error spends the recovery; once the stream has played healthily for
+// a while the budget is back, so a second one later in the film recovers the same way
+// instead of failing the viewer for the rest of the séance. A fragment buffered right
+// after a recovery does not refill it: a deterministic decode error must still end in
+// a failure, not a loop. An outage never gets here (see patientLoader): a fatal network
+// error is an answer that says no, and asking again would only loop.
+test('a healthy stretch restores the decode-error recovery budget, and a refused load is final', () => {
   const restore = stubMutationObserver();
   const saved = globalThis.window;
   const handlers = {}, calls = [];
@@ -262,24 +263,26 @@ test('a healthy stretch restores the fatal-error recovery budget', () => {
     const video = { currentTime: 12, querySelectorAll: () => [] };
     const backend = new HlsJsBackend(video, 'u', {}, { onFatal: message => fatal.push(message) });
     backend.clock = () => now;
-    emit('err', { fatal: true, type: 'network', details: 'fragLoadError' });
+    emit('err', { fatal: true, type: 'media', details: 'bufferStalledError' });
     now = 120_000; emit('fb', {});
     video.currentTime = 3600;
-    emit('err', { fatal: true, type: 'network', details: 'fragLoadError' });
     emit('err', { fatal: true, type: 'media', details: 'bufferStalledError' });
-    assert.deepEqual(calls, [['startLoad', 12], ['startLoad', 3600], ['recoverMediaError']]);
+    assert.deepEqual(calls, [['recoverMediaError'], ['recoverMediaError']]);
     assert.deepEqual(fatal, []);
     // Fragments buffered just after the recovery do not refill the budget: the
     // same decode error coming back fails instead of recovering forever.
     now = 125_000; emit('fb', {});
     emit('err', { fatal: true, type: 'media', details: 'bufferStalledError' });
     assert.equal(fatal.length, 1);
-    assert.equal(calls.length, 3);
+    assert.equal(calls.length, 2);
     // A long healthy stretch later, the next outage recovers again.
     now = 400_000; emit('fb', {});
     emit('err', { fatal: true, type: 'media', details: 'bufferStalledError' });
-    assert.deepEqual(calls.at(-1), ['recoverMediaError']);
+    assert.equal(calls.length, 3);
     assert.equal(fatal.length, 1);
+    emit('err', { fatal: true, type: 'network', details: 'fragLoadError', frag: { type: 'main' }, response: { code: 404 } });
+    assert.equal(calls.length, 3);
+    assert.equal(fatal.length, 2);
     backend.destroy();
   } finally {
     restore(); saved === undefined ? delete globalThis.window : globalThis.window = saved;

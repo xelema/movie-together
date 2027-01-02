@@ -1,6 +1,6 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { Reserve, reserveBudget, reserveLoader } from '../public/reserve.js';
+import { INACTIVITY_MS, Reserve, fetchBytes, reserveBudget, reserveLoader } from '../public/reserve.js';
 
 const MB = 1024 ** 2;
 const track = (type, level, count, duration = 4) => Array.from({ length: count }, (_, sn) =>
@@ -251,13 +251,29 @@ for (const [ending, settle] of [['arrives', download => download.resolve()], ['f
   });
 }
 
-test('a pending fragment that outlasts hls.js load timeout goes back to the network', async () => {
-  const { reserve, lists } = setup({ parallel: 1 });
+test('a pending fragment is waited for as long as it moves, then goes back to the network once it is silent', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const requests = [];
+  const saved = globalThis.XMLHttpRequest;
+  globalThis.XMLHttpRequest = class {
+    constructor() { requests.push(this); }
+    open(method, url) { this.url = url; } send() {} abort() { this.aborted = true; this.onabort?.(); }
+  };
+  t.after(() => { globalThis.XMLHttpRequest = saved; });
+  const list = track('main', 0, 20);
+  const reserve = new Reserve({ budget: 100 * MB, parallel: 1, fetch: fetchBytes, fragments: () => list });
+  created.push(reserve);
   const Loader = reserveLoader(StockLoader, reserve);
-  reserve.take(lists.main[0]); reserve.refill();
+  reserve.take(list[0]); reserve.refill();
   const loader = new Loader();
-  loader.load({ frag: lists.main[1], url: 'main0_1', rangeStart: 0, rangeEnd: 0 }, { loadPolicy: { maxLoadTimeMs: 5 } }, { onSuccess() {} });
-  await new Promise(resolve => setTimeout(resolve, 20));
+  loader.load({ frag: list[1], url: 'main0_1', rangeStart: 0, rangeEnd: 0 }, { loadPolicy: { maxLoadTimeMs: 5 } }, { onSuccess() {} });
+  // A 35 MB segment on a slow link: two minutes long, never silent.
+  for (let i = 0; i < 12; i++) { t.mock.timers.tick(10_000); requests[0].onprogress(); }
+  await tick();
+  assert.equal(loader.calls.length, 0);
+  t.mock.timers.tick(INACTIVITY_MS);
+  await tick();
+  assert.equal(requests[0].aborted, true);
   assert.equal(loader.calls.length, 1);
   assert.equal(reserve.urgent, 1);
 });

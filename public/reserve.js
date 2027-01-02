@@ -10,8 +10,9 @@ const KINDS = ['main', 'audio'];
 const RETRY_AFTER_ERROR_MS = 5000;
 // Film kept ahead of what hls.js last asked for, and how many segments load at once.
 const AHEAD_SECONDS = 300, PARALLEL = 2;
-// A stuck download must not hold a slot, nor a fragment hls.js waits for.
-const FETCH_TIMEOUT_MS = 60_000;
+// A download that says nothing for this long is stuck. A big segment on a slow link is only
+// long: no limit applies to the whole of it, here or in the loader of backends.js.
+export const INACTIVITY_MS = 15_000;
 // Init segments carry sn 'initSegment' and subtitles are tiny: neither is reserved.
 const reserved = frag => KINDS.includes(frag?.type) && Number.isInteger(frag.sn);
 
@@ -20,15 +21,24 @@ const reserved = frag => KINDS.includes(frag?.type) && Number.isInteger(frag.sn)
 export const reserveBudget = (memoryGb, mobile = false) => memoryGb === undefined ? (mobile ? 128 : 384) * MB
   : memoryGb >= 8 ? 768 * MB : memoryGb >= 4 ? 384 * MB : memoryGb >= 2 ? 96 * MB : 0;
 
-export const fetchBytes = (url, signal) =>
-  fetch(url, { credentials: 'same-origin', signal }).then(response => {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.arrayBuffer();
-  });
+export const fetchBytes = (url, signal) => new Promise((resolve, reject) => {
+  const request = new XMLHttpRequest();
+  let timer;
+  const fail = (message, name = 'Error') => { clearTimeout(timer); reject(Object.assign(new Error(message), { name })); };
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => { fail('silent download'); request.abort(); }, INACTIVITY_MS); };
+  request.open('GET', url);
+  request.responseType = 'arraybuffer';
+  request.onprogress = arm;
+  request.onerror = () => fail('network error');
+  request.onabort = () => fail('aborted', 'AbortError');
+  request.onload = () => { clearTimeout(timer); request.status >= 200 && request.status < 300 ? resolve(request.response) : fail(`HTTP ${request.status}`); };
+  signal?.addEventListener('abort', () => request.abort(), { once: true });
+  arm(); request.send();
+});
 
 export class Reserve {
-  constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, parallel = PARALLEL, now = () => performance.now() }) {
-    Object.assign(this, { fragments, fetch, budget, ahead, parallel, now });
+  constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, parallel = PARALLEL, now = () => performance.now(), onArrival }) {
+    Object.assign(this, { fragments, fetch, budget, ahead, parallel, now, onArrival });
     this.entries = new Map();
     this.anchors = {};
     this.urgent = 0;
@@ -114,12 +124,12 @@ export class Reserve {
   start(frag) {
     const { url, sn, level, start, duration, type } = frag;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     const entry = { frag: { url, sn, level, start, duration, type }, bytes: 0, data: null,
-      timing: { start: this.now() }, abort: () => { clearTimeout(timer); controller.abort(); } };
-    entry.promise = this.fetch(url, controller.signal).finally(() => clearTimeout(timer)).then(data => {
+      timing: { start: this.now() }, abort: () => controller.abort() };
+    entry.promise = this.fetch(url, controller.signal).then(data => {
       Object.assign(entry, { data, bytes: data.byteLength, abort: null });
       entry.timing.first = entry.timing.end = this.now();
+      this.onArrival?.();
       return entry;
     });
     entry.promise.catch(error => {
@@ -150,7 +160,6 @@ export function reserveLoader(Base, reserve, onTake) {
   return class ReserveLoader extends Base {
     load(context, config, callbacks) {
       if (this.stats) this.stats.aborted = false;
-      clearTimeout(this.timer); this.timer = null;
       this.activeEntry = null; this.served = null; this.release = null;
       const frag = context.frag;
       const whole = !context.rangeEnd;
@@ -158,13 +167,9 @@ export function reserveLoader(Base, reserve, onTake) {
       if (whole && reserved(frag)) onTake?.(frag, entry);
       if (!entry) return this.direct(context, config, callbacks);
       this.context = context; this.served = callbacks; this.activeEntry = entry;
-      // hls.js times its own loads out: a pending fragment gets the same limit,
-      // then the stock loader takes over with hls.js's retry policy.
-      const limit = config?.loadPolicy?.maxLoadTimeMs;
-      const timer = !entry.data && limit ? setTimeout(() => entry.abort?.(), limit) : null;
-      this.timer = timer;
+      // A download still on its way is waited for. It fails by itself if it goes silent, and
+      // the loader underneath then takes over.
       entry.promise.then(ready => {
-        if (this.timer === timer) { clearTimeout(timer); this.timer = null; }
         if (this.activeEntry === entry) this.activeEntry = null;
         if (this.served !== callbacks || this.stats.aborted) return;
         this.served = null;
@@ -172,7 +177,6 @@ export function reserveLoader(Base, reserve, onTake) {
         this.stats.loaded = this.stats.total = ready.bytes;
         callbacks.onSuccess({ url: context.url, data: ready.data, code: 200 }, this.stats, context, null);
       }, () => {
-        if (this.timer === timer) { clearTimeout(timer); this.timer = null; }
         if (this.activeEntry === entry) this.activeEntry = null;
         if (this.served !== callbacks || this.stats.aborted) return;
         this.served = null;
@@ -191,7 +195,6 @@ export function reserveLoader(Base, reserve, onTake) {
 
     abort() {
       this.release?.(); this.release = null;
-      clearTimeout(this.timer); this.timer = null;
       const entry = this.activeEntry; this.activeEntry = null;
       if (!this.served) {
         entry?.abort?.();
@@ -205,7 +208,6 @@ export function reserveLoader(Base, reserve, onTake) {
 
     destroy() {
       this.release?.(); this.release = null;
-      clearTimeout(this.timer); this.timer = null;
       const entry = this.activeEntry; this.activeEntry = null;
       this.served = null;
       if (this.stats) this.stats.aborted = true;
