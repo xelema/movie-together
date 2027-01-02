@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Room, validThresholds, cleanText } from './room.js';
+import { createFreezeMeter } from './freezes.js';
 import { createSettings } from '../settings.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -108,17 +109,23 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
   // Phase moves and per-member waiting signatures are logged on change only:
   // a stuck séance leaves one line naming the gate that blocks it.
   const logChanges = (room, snapshot, members) => {
-    if (snapshot.phase !== room.loggedPhase) {
+    // A stop that gets another cause on the way (someone moves the film, a second member
+    // gets stuck) is worth a line too: it may end a freeze.
+    if (snapshot.phase !== room.loggedPhase || (snapshot.phase === 'buffering' && snapshot.epoch !== room.loggedEpoch)) {
       const cause = snapshot.cause ?? 'unknown';
-      const blocking = members.filter(member => member.waiting);
+      // A freeze wipes the reports, so who is waiting now says nothing of who stopped the film.
+      const blocking = room.loggedPhase === 'playing' && snapshot.phase !== 'playing' ? room.engine.stuck : members.filter(member => member.waiting);
       const culprit = blocking.find(member => member.reason === cause) ?? blocking[0];
       console.log(`[room ${room.tag}] phase ${room.loggedPhase ?? 'new'} -> ${snapshot.phase} cause=${cause}` +
-        (culprit ? ` member=${culprit.id} buffered ${fmt1(culprit.buffered)}/${fmt1(culprit.needed)}` : ''));
-      record(room, { type: 'phase', from: room.loggedPhase ?? null, to: snapshot.phase, cause,
+        (culprit ? ` member=${culprit.id}${Number.isFinite(culprit.buffered) ? ` buffered ${fmt1(culprit.buffered)}/${fmt1(culprit.needed)}` : ''}` : ''));
+      const move = { type: 'phase', at: Date.now(), from: room.loggedPhase ?? null, to: snapshot.phase, cause,
         pos: snapshot.position, epoch: snapshot.epoch,
-        ...(blocking.length ? { members: blocking.map(member =>
-          ({ id: member.id, reason: member.reason, buffered: member.buffered, needed: member.needed })) } : {}) });
-      room.loggedPhase = snapshot.phase;
+        ...(snapshot.phase === 'playing' ? { lead: Math.max(0, Math.round(snapshot.startsAt - performance.now())) } : {}),
+        ...(blocking.length ? { members: blocking.map(({ id, reason, blockers, failure, buffered, needed }) =>
+          ({ id, reason, blockers, failure, buffered, needed })) } : {}) };
+      room.freezes.phase(move);
+      record(room, move);
+      room.loggedPhase = snapshot.phase; room.loggedEpoch = snapshot.epoch;
     }
     for (const member of members) {
       const signature = member.waiting
@@ -134,6 +141,9 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       }
     }
   };
+
+  // What the evening was like, in one line, when the séance ends for whatever reason.
+  const summarize = (room, reason) => record(room, { type: 'summary', reason, ...room.freezes.summary(Date.now()) });
 
   const broadcast = room => {
     const snapshot = room.engine.snapshot();
@@ -436,7 +446,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     const room = { id, tag: id.slice(0, 8), code, expires: Date.now() + (probe ? 10 * 365 * 86400_000 : settings.get('ttlHours') * 3600_000), movieId,
       engine: new Room({ ...thresholds, reportTimeout: settings.get('reportTimeout') * 1000,
         startDelay: settings.get('startDelay') * 1000 }), clients: new Set(),
-      probe: !!probe, logged: new Map(), loggedPhase: null,
+      probe: !!probe, logged: new Map(), loggedPhase: null, loggedEpoch: null, freezes: createFreezeMeter(),
       // Every websocket ever accepted: telemetry stays valid for a member even
       // after disconnect, for the room's whole life. memberSessions garde la
       // session de chaque memberId : un signal adressé à un socket mort reste
@@ -663,14 +673,14 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
           ws.send(JSON.stringify({ type: 'error', error: 'Commande invalide.' }));
         }
       });
-      ws.on('close', () => {
+      ws.on('close', code => {
         if (room.utterance?.ws === ws) releaseUtterance(room, room.utterance, 'aborted:disconnect');
         room.clients.delete(ws);
         // Another live socket of the same session still stands for this person:
         // the departure of this one is not theirs and must not pause the séance.
         const present = [...room.clients].some(client => client.session === ws.session && !client.superseded);
         if (room.engine.members.has(id)) room.engine.leave(id, { superseded: present });
-        record(room, { type: 'disconnect', member: id, ms: Date.now() - ws.connectedAt,
+        record(room, { type: 'disconnect', member: id, code, ms: Date.now() - ws.connectedAt,
           messages: ws.received.messages, frames: ws.received.frames,
           dropped: ws.received.dropped || undefined, reason: ws.killed ?? (ws.superseded ? 'superseded' : 'client') });
         if (!rooms.has(room.id)) return;
@@ -700,7 +710,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
   const sweep = () => {
     for (const room of rooms.values()) {
       if (room.expires <= Date.now()) {
-        record(room, { type: 'expire' });
+        summarize(room, 'expire'); record(room, { type: 'expire' });
         if (room.utterance) releaseUtterance(room, room.utterance, 'closed');
         for (const ws of room.clients) { ws.killed = 'room'; ws.close(1000, 'Room expirée'); }
         rooms.delete(room.id); continue;
@@ -736,7 +746,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     remove(id) {
       const room = rooms.get(id);
       if (room) {
-        record(room, { type: 'remove' });
+        summarize(room, 'remove'); record(room, { type: 'remove' });
         if (room.utterance) releaseUtterance(room, room.utterance, 'closed');
         for (const client of room.clients) { client.killed = 'room'; client.close(1000, 'Room fermée'); }
         rooms.delete(id);
@@ -751,6 +761,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     movieAssigned: movieId => [...rooms.values()].some(room => room.movieId === movieId),
     async close() {
       clearInterval(ticker); clearInterval(sweeper);
+      for (const room of rooms.values()) summarize(room, 'stop');
       // Une prise encore en vol est un état terminal : l'audio est effacé.
       for (const room of rooms.values()) if (room.utterance) releaseUtterance(room, room.utterance, 'closed');
       for (const ws of wss.clients) ws.terminate();

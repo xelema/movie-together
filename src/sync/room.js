@@ -41,6 +41,8 @@ export class Room {
     this.wantsPlay = false;
     // Why the last freeze happened — carried into snapshots and the journal.
     this.cause = 'unknown';
+    // Who caused it, with the status that did: the freeze itself wipes their reports.
+    this.stuck = [];
   }
 
   snapshot() {
@@ -106,8 +108,9 @@ export class Room {
     return Math.min(this.startDelay, Math.max(MIN_LEAD, slowest + LEAD_MARGIN));
   }
 
-  freeze(cause = 'unknown') {
+  freeze(cause = 'unknown', stuck = []) {
     this.cause = cause;
+    this.stuck = stuck;
     this.position = this.positionAt();
     this.startsAt = null;
     this.phase = this.wantsPlay ? 'buffering' : 'paused';
@@ -125,7 +128,7 @@ export class Room {
   join(id) {
     if (this.members.has(id)) throw new Error('Participant already joined');
     this.members.set(id, { sequence: -1, report: null });
-    this.freeze('join');
+    this.freeze('join', [{ id, waiting: true, reason: 'join', blockers: [], failure: null }]);
     return { snapshot: this.snapshot(), changed: true };
   }
 
@@ -225,14 +228,15 @@ export class Room {
     const reports = [...this.members.values()].map(member => member.report);
     const healthy = (report, reserve) => this.healthy(report, reserve, position, time);
     if (this.phase === 'playing') {
-      const stuck = [...this.members.keys()].find(id => !healthy(this.members.get(id).report, this.lowBuffer));
-      if (stuck) this.freeze(cause ?? this.memberStatus(stuck).reason ?? 'unknown');
+      const stuck = [...this.members.keys()].map(id => ({ id, ...this.memberStatus(id) })).filter(member => member.waiting);
+      if (stuck.length) this.freeze(cause ?? stuck[0].reason ?? 'unknown', stuck);
       // The ack only proves a member armed its start timer. A slow link (Seoul on 4G) can land it after the start
       // itself, which is harmless: the member still starts on time or catches up through drift correction. Waiting
       // until after the start keeps one slow member from restarting the room in a loop. The deadline counts from the
       // announcement: a link that slowed down since it was measured gets the same time however short the lead was.
       else if (time >= this.ackBy && !reports.every(report => report.ackStartsAt === this.startsAt)) {
-        this.freeze('no-ack');
+        this.freeze('no-ack', [...this.members].filter(([, { report }]) => report.ackStartsAt !== this.startsAt)
+          .map(([id]) => ({ id, ...this.memberStatus(id), reason: 'no-ack' })));
       }
     } else if (this.wantsPlay && this.duration !== null && reports.length &&
       reports.every(report => healthy(report, this.minBuffer) && this.aligned(report, position))) {

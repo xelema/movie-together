@@ -191,7 +191,15 @@ entière reste sans journal.
     `vol`, `muted`, `track` `{audio, subs}`, `ttracks` (modes des pistes texte).
   - rendu couleur : `rend` `{ok, bad, uni, w, h}`.
   - diagnostics : `mem` (tas JS utilisé), `queue` (événements en attente),
-    `off2` (décalage d'horloge le plus récent).
+    `off2` (décalage d'horloge le plus récent), `lag` (retard du battement en ms
+    au-delà de 50 ms, onglet visible seulement : un fil principal bloqué, que
+    Firefox ne dit pas autrement), `wsGapMax` (un battement sur dix : plus long
+    silence de la websocket sur ces dix secondes, en ms).
+- `stall` : arrêt de l'image, de `waiting` à `playing` : `{ms, pos, ahead, phase,
+  act, actMs, paused, open}`. `ahead` est l'avance au moment de l'arrêt, `act` la
+  dernière action de l'interface et `actMs` le temps qui l'en sépare, `paused` dit
+  que la séance a figé l'élément entre-temps, `open` que l'arrêt durait encore à la
+  sortie.
 - `state` — à chaque message `state` du serveur dont la signature change
   (phase, époque, listes d'attente) :
   `{phase, epoch, pos, startsAt, dur, members: [{id, name, self, waiting,
@@ -292,7 +300,9 @@ Une ligne par transition, jamais par battement (`tickMs` = 200 ms) :
   `reason` vaut `origin`, `session`, `access`, `expired`, `sockets`,
   `capacity` ou `movie`. Un refus visant une room inexistante n'a pas de
   journal où écrire et reste muet.
-- `disconnect` — `{ms, messages, frames, dropped, reason}` ; `dropped` compte
+- `disconnect` — `{code, ms, messages, frames, dropped, reason}` ; `code` est le code
+  de fermeture de la websocket (1000 : départ voulu, 1001 : page quittée ou proxy
+  rechargé, 1006 : coupure sans au revoir), `dropped` compte
   les messages et trames ignorés au-delà du budget du socket.
 - `superseded` — un socket neuf de la même session arrive alors que le serveur
   tient encore l'ancien (reconnexion dont le prédécesseur n'a jamais fermé,
@@ -307,11 +317,18 @@ Une ligne par transition, jamais par battement (`tickMs` = 200 ms) :
   position hors bornes…).
 - `command` — `{cmd, pos, epoch, result}` où `result` vaut `applied`,
   `stale-epoch` ou `invalid`.
-- `phase` — `{from, to, cause, pos, epoch, members}` avec la cause exacte :
+- `phase` — `{from, to, cause, pos, epoch, lead, members}`. `members` nomme ceux qui ont
+  arrêté le film, avec leurs `blockers` et leur `failure` ; `lead` est l'avance du départ
+  commun en ms. Un `buffering` qui change de cause a sa ligne. Causes :
   `join`, `leave`, `load`, `seek`, `play`, `pause`, `end`, `low-buffer`,
   `stale-report`, `no-report`, `not-ready`, `misaligned`, `no-ack`, `tune`.
 - `member` — signature d'attente (une ligne par changement) : `{waiting,
   reason, blockers, failure, buffered, needed}`.
+- `summary` — bilan à la suppression, à l'expiration et à l'arrêt du serveur (`reason`) :
+  `{played, freezes, frozen, causes, members, pauses, departures}`, en secondes. Un gel va de `playing`
+  jusqu'à l'image suivante, hors déplacement et pause volontaires. `causes`, `members`,
+  `pauses` (voulues) et `departures` (quelqu'un est parti ou a été coupé, la séance
+  attend un clic) donnent `{n, s}` par clé.
 - `voice` — `{kind, utterance, seq, speaker, bytes, ms, error, retryAfter,
   calls}` sans aucun contenu de texte.
 - `webcam` — `{kind, from, to, active}` (`status`, `signal`, `peer-joined`,
@@ -340,7 +357,8 @@ Une ligne par transition, jamais par battement (`tickMs` = 200 ms) :
 - `node scripts/telemetry-report.js <fichier.ndjson|dossier>` — synthèse d'une
   session : capacités du poste, phases, attentes, tampon, débits, dérive
   d'horloge, erreurs hls.js, journal des vidages et des ajouts, WebRTC, rendu
-  couleur. La ligne `présentation` totalise `skip` et `miss` en lecture, la
+  couleur. Sur un journal serveur, la ligne `gels subis` donne leur nombre, leur durée, leur
+  rythme par heure de film, puis le détail par cause et par membre. La ligne `présentation` totalise `skip` et `miss` en lecture, la
   médiane de `raf` et la part des ticks où l'overlay Gecko est affiché ; sans
   `fps` (rVFC muet), la ligne `images` donne la cadence décodée tirée du delta
   de `frames`.

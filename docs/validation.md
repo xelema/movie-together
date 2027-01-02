@@ -39,6 +39,19 @@ complète les empreintes des images source.
 Les captures couvrent téléphone (390 px), tablette (820 px) et bureau (1440 px).
 Ces dimensions ne remplacent pas les essais sur de vrais appareils.
 
+## Le score de fluidité
+
+`npm run check:fluidity` prouve les critères de [fluidity-roadmap.md](fluidity-roadmap.md) :
+deux ou trois spectateurs dans de vrais navigateurs, chacun derrière un relais qui peut se
+taire, refuser, couper ou ralentir son lien, et une sonde qui relit l'horloge de l'image dix
+fois par seconde. La commande affiche une ligne par critère avec ses mesures, puis
+`FLUIDITE n/41`, et sort en erreur sous 41. Un test absent, ignoré ou passé au deuxième essai
+ne compte pas.
+
+- `-- --full` ajoute les critères longs, `-- --lot 4` ou `-- --only F18` limite l'exécution.
+- Rien d'autre ne doit tourner sur la machine pendant ce temps. Les films du banc sont
+  préparés au premier lancement et gardés sous `data/fluidity`.
+
 ## À vérifier sur appareils physiques
 
 - Windows : Chrome et Firefox.

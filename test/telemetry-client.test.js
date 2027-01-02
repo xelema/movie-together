@@ -615,3 +615,90 @@ test('tick caches gecko-overlay-fix computed style until data-shader changes', a
   assert.deepEqual(ticks.slice(0, 4).map(item => item.ovl), [true, true, false, false]);
   telemetry.dispose();
 });
+
+// performance.now à la main, comme plus haut : les durées mesurées sont exactes.
+const fakeClock = t => {
+  const clock = { now: 0 };
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'performance');
+  Object.defineProperty(globalThis, 'performance', { configurable: true, writable: true, value: { now: () => clock.now } });
+  t.after(() => Object.defineProperty(globalThis, 'performance', saved));
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  clock.advance = ms => { clock.now += ms; t.mock.timers.tick(ms); };
+  return clock;
+};
+
+test('[F02] un arrêt de l\'image est journalisé avec sa durée, son avance et la dernière action', async t => {
+  const { posts, beacons } = stubBrowser(t);
+  const clock = fakeClock(t);
+  const { video, telemetry } = attach(t);
+  const fire = type => video.listeners[type].forEach(fn => fn({ type }));
+  clock.advance(1000);
+  telemetry.event('action', { act: 'track-subs', value: 0 });
+  clock.advance(4);
+  fire('waiting');
+  clock.advance(250);
+  fire('waiting');
+  fire('pause');
+  clock.advance(450);
+  fire('playing');
+  // Un départ normal n'est pas un arrêt.
+  fire('playing');
+  clock.advance(10_000);
+  await settle();
+  const stalls = allEvents(posts).filter(event => event.type === 'stall');
+  assert.equal(stalls.length, 1);
+  assert.deepEqual((({ ms, ahead, phase, act, actMs, paused }) => ({ ms, ahead, phase, act, actMs, paused }))(stalls[0]),
+    { ms: 700, ahead: 29.5, phase: 'playing', act: 'track-subs', actMs: 4, paused: true });
+  // Encore figé à la sortie : l'arrêt est journalisé quand même.
+  fire('waiting'); clock.advance(2000); telemetry.dispose();
+  const last = (await Promise.all(beacons.map(({ body }) => body.text()))).flatMap(text => JSON.parse(text).events);
+  assert.deepEqual(last.filter(event => event.type === 'stall').map(({ ms, open }) => ({ ms, open })), [{ ms: 2000, open: true }]);
+});
+
+test('[F02] le plus long silence de la websocket est publié par tranche de dix secondes', async t => {
+  const { posts } = stubBrowser(t);
+  const clock = fakeClock(t);
+  let observer;
+  const { telemetry } = attach(t, { observe: fn => { observer = fn; return () => {}; } });
+  for (let i = 0; i < 50; i++) { observer('message'); clock.advance(i === 20 ? 2200 : 160); }
+  observer('message');
+  await settle();
+  // Le silence en cours compte aussi : rien n'arrive plus.
+  for (let i = 0; i < 12; i++) clock.advance(1000);
+  await settle();
+  const events = allEvents(posts);
+  assert.equal(events.some(event => event.type === 'message'), false);
+  const gaps = events.filter(event => event.type === 'tick' && event.wsGapMax !== undefined).map(event => event.wsGapMax);
+  assert.equal(gaps[0], 2200);
+  assert.ok(gaps[1] >= 9000, `second window ${gaps[1]}`);
+  telemetry.dispose();
+});
+
+test('[F02] un fil principal bloqué se lit dans la dérive du battement, pas un onglet caché', async t => {
+  const { posts } = stubBrowser(t);
+  const clock = fakeClock(t);
+  const { telemetry } = attach(t);
+  clock.advance(1000); clock.advance(1000);
+  clock.now += 640; clock.advance(1000);
+  document.hidden = true;
+  clock.now += 59_000; clock.advance(1000);
+  document.hidden = false;
+  clock.advance(1000); clock.advance(1000);
+  await settle();
+  const lags = allEvents(posts).filter(event => event.type === 'tick').map(event => event.lag);
+  assert.deepEqual(lags.filter(Number.isFinite), [640]);
+  telemetry.dispose();
+});
+
+test('les capacités sondent le codec réel du film', async t => {
+  const { posts } = stubBrowser(t);
+  const asked = [];
+  navigator.mediaCapabilities.decodingInfo = async config => { asked.push(config.video.contentType); return { supported: true, smooth: true, powerEfficient: true }; };
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const movie = { id: 'm1', renditions: [{ id: 'original', codec: 'hevc', codecs: 'hvc1.2.4.L153.B0,mp4a.40.2', width: 3840, height: 2160, streamIndex: 0 }] };
+  const { telemetry } = attach(t, { movie });
+  await settle(); t.mock.timers.tick(5000); await settle();
+  assert.equal(asked[0], 'video/mp4; codecs="hvc1.2.4.L153.B0"');
+  assert.equal(allEvents(posts).find(event => event.type === 'caps').mediaCap.film.codec, 'hevc');
+  telemetry.dispose();
+});

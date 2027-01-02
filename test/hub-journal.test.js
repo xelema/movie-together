@@ -131,3 +131,75 @@ test('voice events never carry transcript or translation text', async t => {
     assert.ok(!JSON.stringify(line).includes('secrète') && !JSON.stringify(line).includes('비밀'));
   }
 });
+
+// Reports like a browser's, every 50 ms, until `stop()`. `fields` overrides them.
+const report = (client, fields = {}) => {
+  const overrides = { ...fields };
+  let sequence = 0;
+  const latest = () => client.messages.filter(message => message.type === 'state').at(-1)?.state;
+  const timer = setInterval(() => {
+    const state = latest();
+    if (!state || client.socket.readyState !== WebSocket.OPEN) return;
+    const elapsed = state.phase === 'playing' ? Math.max(0, performance.now() - state.startsAt) / 1000 : 0;
+    client.socket.send(JSON.stringify({ type: 'report', epoch: state.epoch, sequence: sequence++, position: state.position + elapsed,
+      bufferedUntil: 100, bufferedStart: 0, ready: true, rtt: 1, ackStartsAt: state.startsAt, ...overrides }));
+  }, 50);
+  return { overrides, latest, stop: () => clearInterval(timer) };
+};
+const until = async (condition, label) => {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`${label}: timed out`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+};
+
+test('[F02] the journal says who stopped the film and why, how sockets closed, and sums the séance up', async t => {
+  const session = { admin: true, rooms: new Set(), expires: Date.now() + 3600_000 };
+  const { hub, server, lines } = boot(t, { session });
+  const room = hub.create({ movieId: 'movie', duration: 100, code: 'resume-room' });
+  session.rooms.add(room.id);
+  const base = await listen(server);
+  const client = await connect(base, room.id);
+  const memberId = client.messages.find(message => message.type === 'welcome').id;
+  const reports = report(client);
+  t.after(reports.stop);
+  await until(() => reports.latest(), 'first state');
+  client.socket.send(JSON.stringify({ type: 'command', command: 'play', epoch: reports.latest().epoch }));
+  await until(() => lines.some(line => line.type === 'phase' && line.to === 'playing'), 'start');
+  assert.ok(lines.find(line => line.type === 'phase' && line.to === 'playing').lead >= 0);
+  await new Promise(resolve => setTimeout(resolve, 700));
+
+  // The member stalls: the freeze names it, with what it said of itself.
+  Object.assign(reports.overrides, { ready: false, blockers: ['data'], failure: 'Lecture impossible' });
+  const frozen = () => lines.find(line => line.type === 'phase' && line.from === 'playing' && line.to === 'buffering');
+  await until(frozen, 'freeze');
+  assert.equal(frozen().cause, 'not-ready');
+  assert.deepEqual(frozen().members.map(({ id, reason, blockers, failure }) => ({ id, reason, blockers, failure })),
+    [{ id: memberId, reason: 'not-ready', blockers: ['data'], failure: 'Lecture impossible' }]);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  Object.assign(reports.overrides, { ready: true, blockers: null, failure: null });
+  await until(() => lines.filter(line => line.type === 'phase' && line.to === 'playing').length === 2, 'restart');
+
+  reports.stop();
+  client.socket.removeAllListeners('close');
+  client.socket.close(4321, 'test');
+  await until(() => lines.some(line => line.type === 'disconnect'), 'disconnect');
+  assert.equal(lines.find(line => line.type === 'disconnect').code, 4321);
+
+  hub.remove(room.id);
+  const summary = lines.find(line => line.type === 'summary');
+  assert.equal(summary.reason, 'remove');
+  assert.equal(summary.freezes, 1);
+  assert.equal(summary.causes['not-ready'].n, 1);
+  assert.ok(summary.frozen >= 0.3 && summary.frozen < 3, `frozen ${summary.frozen}`);
+  assert.equal(summary.members[memberId].n, 1);
+  assert.equal(summary.departures.leave.n, 1);
+});
+
+test('a séance still open when the server stops is summed up too', async t => {
+  const { hub, lines } = boot(t);
+  hub.create({ movieId: 'movie', duration: 100, code: 'stop-room' });
+  await hub.close();
+  assert.deepEqual(lines.filter(line => line.type === 'summary').map(line => [line.file, line.reason]), [['stop-room-server', 'stop']]);
+});

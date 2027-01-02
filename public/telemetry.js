@@ -143,8 +143,10 @@ const mediaCaps = async (rendition, bitrate) => {
   const trim = info => info && { supported: !!info.supported, smooth: !!info.smooth, powerEfficient: !!info.powerEfficient };
   const probe = async video => trim(await ag(() => nav().mediaCapabilities?.decodingInfo({ type: 'file', video })));
   const out = {};
-  if (rendition && FFMPEG_TO_RFC[rendition.codec]) {
-    const video = { contentType: `video/mp4; codecs="${FFMPEG_TO_RFC[rendition.codec]}"`, width: rendition.width, height: rendition.height,
+  // Le manifeste nomme aussi le codec audio, et une configuration vidéo n'en accepte qu'un.
+  const codecs = rendition?.codecs?.split(',')[0] || FFMPEG_TO_RFC[rendition?.codec];
+  if (codecs) {
+    const video = { contentType: `video/mp4; codecs="${codecs}"`, width: rendition.width, height: rendition.height,
       bitrate: bitrate ?? 4_000_000, framerate: 24 };
     const audio = { contentType: 'audio/mp4; codecs="mp4a.40.2"', channels: 2, bitrate: 128_000, samplerate: 48_000 };
     out.film = { codec: rendition.codec, w: rendition.width, h: rendition.height, bitrate: video.bitrate,
@@ -196,6 +198,9 @@ export function attachTelemetry(player, video, roomId, options = {}) {
   // Profil « film » des MediaCapabilities : tant qu'il manque faute de rendition
   // connue, tick() le redemande — borné pour ne jamais boucler.
   let capsFilm = false, capsRetries = 0;
+  // Arrêt de l'image en cours, dernière action de l'interface, silence de la websocket
+  // et dérive du battement : ce qui dit d'un gel combien il a duré et d'où il vient.
+  let stall, lastAction, messageAt, wsGap = 0, tickAt = now(), tickHidden = false;
   const timers = [], removers = [], observers = [];
   // `ever` : au moins un callback rVFC a tiré — sans lui (TV à plan vidéo
   // matériel) le fps est inconnu, pas nul. `skip`/`miss` : voir frameSkips.
@@ -324,6 +329,14 @@ export function attachTelemetry(player, video, roomId, options = {}) {
 
   // Déclaration des événements du contrat.
 
+  // De `waiting` à `playing`. L'action qui précède de peu l'arrêt en est souvent la cause.
+  const endStall = open => {
+    if (!stall) return;
+    const { at, ...fields } = stall;
+    stall = undefined;
+    push('stall', { ms: Math.round(now() - at), ...fields, open });
+  };
+
   const sessionEnd = reason => {
     if (sessionEnded) return;
     sessionEnded = true;
@@ -385,6 +398,14 @@ export function attachTelemetry(player, video, roomId, options = {}) {
     // Rien ne part avant l'inscription : une boîte du pseudo oubliée une demi-heure
     // remplirait la file, et la purge emporterait `session-start` et `caps`.
     if (tickCount > HELD_TICKS && g(() => player.held)) return;
+    // Firefox n'expose pas `longtask` : un battement en retard dit la même chose. Un
+    // onglet caché a des minuteurs ralentis, son retard ne prouve rien.
+    const drift = now() - tickAt - 1000, tabHidden = !!g(() => doc()?.hidden);
+    tickAt = now();
+    const lag = drift > 50 && !tabHidden && !tickHidden ? Math.round(drift) : undefined;
+    tickHidden = tabHidden;
+    let wsGapMax;
+    if (tickCount % 10 === 0 && messageAt !== undefined) { wsGapMax = Math.round(Math.max(wsGap, now() - messageAt)); wsGap = 0; }
     const pos = g(() => player.position());
     const target = g(() => player.target());
     const offset = g(() => player.offset);
@@ -472,7 +493,7 @@ export function attachTelemetry(player, video, roomId, options = {}) {
         ok: !!renderer.ready, bad: !!renderer.failed, uni: hidden || undefined,
         w: g(() => renderer.canvas.width), h: g(() => renderer.canvas.height),
       },
-      mem: g(() => performance.memory?.usedJSHeapSize), queue: queue.length,
+      mem: g(() => performance.memory?.usedJSHeapSize), queue: queue.length, lag, wsGapMax,
     });
     // Compteurs du moteur de rendu couleur, lus toutes les cinq secondes.
     if (renderer && tickCount % 5 === 0) push('renderer', {
@@ -486,7 +507,7 @@ export function attachTelemetry(player, video, roomId, options = {}) {
 
   // Les sondages document, fenêtre, réseau et erreurs.
   const onVisibility = () => { if (g(() => doc()?.hidden)) beacon(); };
-  const onPageHide = () => { push('lifecycle', { ev: 'pagehide' }); sessionEnd('pagehide'); beacon(); };
+  const onPageHide = () => { push('lifecycle', { ev: 'pagehide' }); endStall(true); sessionEnd('pagehide'); beacon(); };
   const onFreeze = ev => push('lifecycle', { ev: ev?.type ?? 'freeze' });
   const onOnline = online => push('net', { online, conn: connection() });
 
@@ -581,6 +602,14 @@ export function attachTelemetry(player, video, roomId, options = {}) {
   for (const name of ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'play', 'pause', 'waiting',
     'stalled', 'seeked', 'emptied', 'ratechange', 'durationchange', 'volumechange', 'ended'])
     listen(video, name, () => push(`video-${name}`, videoFields()));
+  listen(video, 'waiting', () => {
+    const { pos, ahead } = videoFields();
+    stall ??= { at: now(), pos, ahead, phase: g(() => player.state?.phase), act: lastAction?.act,
+      actMs: lastAction && Math.round(now() - lastAction.at) };
+  });
+  listen(video, 'pause', () => { if (stall) stall.paused = true; });
+  listen(video, 'playing', () => endStall());
+  listen(video, 'emptied', () => endStall(true));
   listen(video, 'seeking', () => {
     const to = g(() => player.position());
     push('video-seeking', { from: r2(lastPos), to: r2(to), delta: r2(Number.isFinite(to) && Number.isFinite(lastPos) ? to - lastPos : undefined), ...videoFields() });
@@ -671,6 +700,11 @@ export function attachTelemetry(player, video, roomId, options = {}) {
   // ses événements sans le toucher, et on déduplique l'état sur sa signature.
   let stateSig;
   const observer = (type, fields) => {
+    if (type === 'message') {
+      if (messageAt !== undefined) wsGap = Math.max(wsGap, now() - messageAt);
+      messageAt = now();
+      return;
+    }
     if (type === 'state' && fields) {
       const sig = `${fields.phase}|${fields.epoch}|${(fields.members ?? []).map(m => `${m.id}:${m.waiting}:${m.reason}`).join(',')}`;
       if (sig === stateSig) return;
@@ -680,12 +714,16 @@ export function attachTelemetry(player, video, roomId, options = {}) {
   };
   const unobserve = g(() => player.observe?.(observer));
 
-  const event = (type, fields) => push(type, type === 'action'
-    ? { pos: r2(g(() => player.position())), phase: g(() => player.state?.phase), epoch: g(() => player.state?.epoch), ...fields }
-    : fields);
+  const event = (type, fields) => {
+    if (type === 'action') lastAction = { act: fields?.act, at: now() };
+    push(type, type === 'action'
+      ? { pos: r2(g(() => player.position())), phase: g(() => player.state?.phase), epoch: g(() => player.state?.epoch), ...fields }
+      : fields);
+  };
 
   const dispose = () => {
     if (disposed) return;
+    endStall(true);
     sessionEnd('dispose');
     disposed = true;
     for (const id of timers) clearInterval(id);

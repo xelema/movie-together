@@ -44,6 +44,10 @@ vocabulaire partage.
   Tout rapport anterieur est invalide : la preparation recommence a zero.
   Demander la lecture d'une seance en pause n'est pas un freeze : rien n'a bouge
   depuis, les rapports recus pendant cette pause restent valables.
+- **Gel** : arret de l'image que personne n'a demande, de `playing` jusqu'a l'image
+  suivante. Un deplacement, une pause voulue ou un changement de film n'en est pas un. A
+  distinguer du freeze, qui est l'operation interne et couvre aussi les pauses. Le bilan
+  des gels d'une seance est ecrit dans son journal (`summary`).
 - **Arrivee** : un participant charge le film avant de rejoindre la seance, parce que
   la rejoindre la fige. Pendant que le pseudo se saisit, il est **retenu** (held) : la
   seance ne le connait pas encore. Si elle joue, il ne la rejoint qu'une fois son
