@@ -523,6 +523,44 @@ Un membre qui n'est plus prêt pendant la lecture fige la séance pour tous. Le 
   salle, eux, arrivent toujours : ils déclenchent le rapport, la mesure d'horloge et le départ
   que les minuteries auraient dû lancer.
 
+## Pendant une coupure, le film continue
+
+Une coupure arrêtait toute la salle, et rien ne repartait sans un clic. La règle est maintenant
+la même des deux côtés : tant que le film déjà chargé couvre le silence, personne ne s'arrête.
+
+**Chez le spectateur coupé.** La page garde le dernier état de la salle et sa dernière horloge, et
+continue à jouer, `outageMax` au plus (120 s par défaut). Un bandeau le dit au bord de l'image.
+Lecture, pause et déplacement sont refusés : un film mis en pause ici seul, personne ne saurait
+le relancer. Le son et les pistes restent libres. En pause ou en attente, rien ne change.
+
+- Une websocket muette depuis 4 s est remplacée, sans attendre une fermeture qui peut ne jamais
+  venir. Une seule ouverture à la fois, abandonnée après 5 s.
+- L'horloge de la nouvelle connexion se remplit à part, et remplace l'ancienne après trois mesures,
+  ou tout de suite si le serveur a redémarré (`bootId`).
+- **Rattraper seul.** Un lecteur en retard, ou resté en pause pendant que la salle joue, se
+  déplace dans ce qu'il a chargé. Si la salle est ailleurs, il vise devant elle et l'attend, et
+  chaque nouvelle visée va deux fois plus loin que la précédente.
+
+**Chez les autres.** Chaque rapport dit jusqu'où la page peut jouer sans réseau (`coverUntil` : fin du
+tampon, prolongée par la réserve, pour la piste qui manque la première). La salle s'y fie
+pendant le silence. Une seconde avant la fin de cette couverture, elle s'arrête et attend (D1).
+
+- Un absent ne retient jamais un départ demandé par quelqu'un d'autre, ni un gel dû à un autre.
+  Il est alors **en rattrapage** : il ne compte plus, jusqu'à 2 s passées en phase avec `minBuffer`
+  devant lui.
+- Après 10 s d'attente, tout le monde peut choisir « Continuer sans X » (`skip`), qui met X en
+  rattrapage. Refusé si personne d'autre n'est prêt.
+- Si plus personne de connecté ne regarde, la salle s'arrête, et repart là où le premier revenu
+  s'était arrêté.
+- Une commande porte son heure et n'est plus appliquée 5 s après.
+- Un départ reçu en retard ne fige plus la salle (`no-ack`) : il se rattrape.
+
+**Changer de langue.** La page garde d'avance les deux prochaines minutes des autres pistes audio
+(`public/side-tracks.js`), environ un pour cent du poids de l'image. Le rapport le signale
+(`switching`), et la salle n'y voit pas un manque de film pendant 5 s.
+
+Une page chargée avant ce changement garde les anciennes règles, dans la même salle.
+
 ## Sur une TV
 
 `isTv()` (`public/device.js`) lit l'agent utilisateur réel : `Web0S`, `Tizen`, `SmartTV`. Jamais

@@ -59,6 +59,12 @@ vocabulaire partage.
   au revoir (bouton Quitter) la rend tout de suite. Une page rechargee reprend celle que sa
   session avait laissee. Deux onglets ouverts ont chacun la leur.
 - **Absent** : un participant dont la place est gardee mais qui n'a plus de connexion.
+- **Couverture** : jusqu'ou un participant peut jouer sans reseau, tampon et reserve compris.
+  Chacun l'annonce dans ses rapports. Pendant un silence, la seance continue tant que la
+  couverture tient, pour lui comme pour les autres.
+- **Sur sa lancee** : un lecteur coupe de la seance qui continue le film sur sa derniere horloge.
+- **En rattrapage** (catching) : un participant que la seance n'attend pas et qui la rejoint par
+  ses propres moyens. Il compte a nouveau apres deux secondes en phase.
 - **Seance instrumentee** (probe) : une seance creee avec le drapeau `probe`.
   Elle n'expire pas et survit aux redemarrages du serveur tant que son film
   reste pret. Elle sert a verifier le fonctionnement sur un appareil reel. Le
@@ -130,8 +136,8 @@ vocabulaire partage.
 ## Pistes
 
 - **Piste audio** : langue du film, choisie par participant. Changer de piste
-  audio vide le buffer de la nouvelle piste : le participant peut caler
-  brievement.
+  audio vide le buffer de la nouvelle piste. Les autres langues sont gardees
+  d'avance, et la seance n'attend pas un changement de langue.
 - **Piste de sous-titres** : fichier texte, choisi par participant ou desactive.
   La bascule ne touche jamais le buffer media. Une seule piste de sous-titres
   est visible a la fois et la taille du texte suit la hauteur de l'image

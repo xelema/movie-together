@@ -208,7 +208,7 @@ entière reste sans journal.
   telle que le client l'a reçue, horodatée localement.
 - `report` — à chaque rapport sortant dont la signature change (prêt, verrous,
   échec) : `{epoch, seq, pos, bufferedUntil, bufferedStart, ready, blockers,
-  failure, ahead}`.
+  failure, ahead, cover}`.
 - `phase` — transition de phase observée côté client : `{from, to}`.
 - `activation`, `activation-blocked`, `ws` (`{ev: connect|open|close|error,
   to, code, reason, retries, ms}`), `renderer-hidden` (`{uniform}`),
@@ -247,6 +247,10 @@ entière reste sans journal.
 - `device-test` : résultats de la page d'autotest (`/device-test.html`) : `{identity, quota,
   speed, seekMs, playMs, link, storage, memory}`, ou `{died}` avec l'étape qui a tué la page la
   fois d'avant.
+- `link` — la page entend-elle la salle ? `{link, cover}` à chaque changement : `on`, `coasting`
+  (coupée, le film continue) ou `off`. `cover` est la couverture annoncée, en secondes.
+- `catch-up` — le lecteur rejoint la salle par un déplacement : `{from, to, aims}` (`aims` : visées
+  devant la salle qui ont été nécessaires).
 - `mediaError` — erreur hls.js (fatale ou non) : `{type, details, fatal, reason,
   errmsg, level, sn, start, end, bytes, ranges, sbranges, bufferLen}`.
 - `video-<événement>` — `loadedmetadata`, `loadeddata`, `canplay`, `playing`,
@@ -329,13 +333,14 @@ Une ligne par transition, jamais par battement (`tickMs` = 200 ms) :
 - `report-rejected` — `{epoch, seq, error}` (époque périmée, séquence,
   position hors bornes…).
 - `command` — `{cmd, pos, epoch, result}` où `result` vaut `applied`,
-  `stale-epoch` ou `invalid`.
+  `stale-epoch`, `late` (reçue plus de 5 s après le geste) ou `invalid`. `skip` porte `target`.
 - `phase` — `{from, to, cause, pos, epoch, lead, members}`. `members` nomme ceux qui ont
   arrêté le film, avec leurs `blockers` et leur `failure` ; `lead` est l'avance du départ
   commun en ms. Un `buffering` qui change de cause a sa ligne. Causes :
   `join`, `leave`, `load`, `seek`, `play`, `pause`, `end`, `low-buffer`,
-  `stale-report`, `no-report`, `not-ready`, `misaligned`, `no-ack`, `tune`.
-- `member` — signature d'attente (une ligne par changement) : `{waiting,
+  `stale-report`, `no-report`, `not-ready`, `misaligned`, `no-ack`, `tune`, `resume`
+  (retour dans une salle que plus personne ne regardait).
+- `member` — signature d'attente (une ligne par changement) : `{waiting, catching,
   reason, blockers, failure, buffered, needed}`.
 - `summary` — bilan à la suppression, à l'expiration et à l'arrêt du serveur (`reason`) :
   `{played, freezes, frozen, causes, members, pauses, departures}`, en secondes. Un gel va de `playing`
