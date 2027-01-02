@@ -339,7 +339,7 @@ video::cue{color:#fff;background:transparent;font-family:Arial,"Segoe UI",sans-s
 #playback-banner{position:absolute;z-index:3;top:14px;left:50%;transform:translateX(-50%);max-width:calc(100% - 28px);padding:7px 14px;
   border:1px solid var(--line);border-radius:999px;background:rgba(15,17,21,.82);color:var(--text);font-size:13px;text-align:center;pointer-events:none}
 #buffering-label{flex:1;min-width:0;color:var(--text);font-size:14px}
-#allow-sound,#skip-member{flex-basis:100%;min-height:44px}
+#allow-sound,#skip-member,#ask-pause{flex-basis:100%;min-height:44px}
 .spinner{width:22px;height:22px;flex:0 0 22px;border:2px solid rgba(255,255,255,.16);border-top-color:var(--text);border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 

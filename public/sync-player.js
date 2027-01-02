@@ -5,8 +5,8 @@ import { INTERNAL_EVENT_MS, SEEK_SETTLE_MS, HEAD_GAP, SPEED_CHECK_MS, speedObeye
 
 // A socket not seen empty for this long is frozen: reports wait for it to drain.
 const SOCKET_STALL_MS = 1000;
-// Joining freezes the room until the newcomer holds `minBuffer`, so the film loads
-// first. It is loaded from a point ahead of a room that plays, in seconds: what plays
+// The film loads before its viewer joins: a paused room waits for a newcomer, and one that
+// plays would leave it behind. It is loaded from a point ahead of a room that plays, in seconds: what plays
 // while the first segments travel would be downloaded for nothing. A distant server
 // needs more of it, and the newcomer sits it out, hence the ceiling.
 const ENTRY_LEAD_MAX = 5;
@@ -799,6 +799,11 @@ export class SyncPlayer {
     const keep = this.subtitleChoice < 0 ? null : shownSubtitleTrack(Array.from(this.video.textTracks), this.subtitleChoice);
     if (keep) reviveSubtitleCues(keep, this.video.currentTime);
   }
+  // On its way to a room that plays. `struggling`: the link never catches up with the film.
+  get joining() {
+    if (this.state?.phase !== 'playing' || !this.activated || !this.video.paused || this.holdUntil !== null || this.serverTime() < this.state.startsAt + 500) return null;
+    return this.aim?.tries >= 2 ? 'struggling' : 'joining';
+  }
   // Goes to where the room is. In what is already loaded, that is one jump. Otherwise the aim is
   // ahead of the room, which comes to it while the first segments arrive, and is moved only once
   // the room is out of reach of what is on its way.
@@ -814,6 +819,9 @@ export class SyncPlayer {
       return;
     }
     if (!video.paused) this.pauseLocal();
+    // What was loaded behind the name dialog starts a little ahead of the room: it gets there.
+    const head = playableSpan(timeRanges(video.buffered), video.currentTime)?.start;
+    if (!this.aim && head > target && head - target < ENTRY_LEAD_MAX + 2) this.aim = { at: head, tries: 0, lead: entryLead(this.clock.worst || 0) };
     if (this.aim) {
       const reach = bufferEnd(video) + (this.movie?.maxSegmentSeconds ?? 10);
       if (target <= reach && target >= this.aim.at - aimLead(this.aim.lead, this.aim.tries) - 2) return;
@@ -910,7 +918,7 @@ export class SyncPlayer {
       switching,
       state: this.state, failure: this.failure,
       rendererReady: !this.colorRenderer || (this.colorRenderer.ready && !this.colorRenderer.failed),
-      recovering: this.recovering, activated: this.activated, clockReady: this.clock.ready,
+      recovering: this.recovering, activated: this.activated, refused: this.activationBlocked && !this.activated, clockReady: this.clock.ready,
       hidden: document.hidden, online: navigator.onLine !== false,
       silent: !this.linked, coasting: this.coasting,
       seeking: this.video.seeking, readyState: this.video.readyState, paused: this.video.paused && this.holdUntil === null,

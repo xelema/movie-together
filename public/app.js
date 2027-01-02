@@ -277,6 +277,7 @@ function translate() {
   updatePlayback(player); updateFilmMeta();
 }
 
+const broken = new Set();
 // How long everybody waits for somebody before being offered to go on without them.
 const SKIP_AFTER_MS = 10_000;
 function updatePlayback(controller) {
@@ -294,6 +295,7 @@ function updatePlayback(controller) {
   const reconnecting = !trouble ? '' : trouble === 'stuck'
     ? t('Une partie du film ne se charge pas, nouvel essai en cours…', '영화의 일부를 불러오지 못해 다시 시도하는 중…', 'Một phần phim không tải được, đang thử lại…')
     : t('Reconnexion au film…', '영화에 다시 연결하는 중…', 'Đang kết nối lại với phim…');
+  const joining = controller.joining;
   // Cut off, but the film goes on with what is in hand: said on the edge of the picture.
   const coasting = controller.coasting;
   // After a while, whoever waits can choose to go on without the one they wait for.
@@ -302,12 +304,13 @@ function updatePlayback(controller) {
   const message = controller.failure ? label(controller.failure) : coasting ? '' : navigator.onLine === false ? t('Connexion perdue. Séance en pause.', '연결이 끊겨 일시정지되었습니다.') : (phase ? !controller.linked : controller.lost) ? t('Reconnexion…', '다시 연결 중…') :
     needsSound ? t('Un clic pour activer le son', '클릭하여 소리를 켜세요') :
     loading ? reconnecting || t('Chargement du film…', '영화를 불러오는 중…') :
+    joining ? joining === 'struggling' ? t('Votre connexion ne rattrape pas le film.', '연결이 영화를 따라잡지 못하고 있습니다.', 'Kết nối của bạn không bắt kịp phim.') : reconnecting || t('Vous rejoignez la séance…', '상영에 합류하는 중…', 'Bạn đang vào buổi xem…') :
     phase === 'buffering' ? waiting.length ? t(`En attente de ${waiting.join(', ')}…`, `${waiting.join(', ')} 님을 기다리는 중…`, `Đang chờ ${waiting.join(', ')}…`) : blockers.length ? reconnecting || t('Chargement du film…', '영화를 불러오는 중…') : t('La séance va commencer…', '곧 재생됩니다…', 'Buổi xem sắp bắt đầu…') : '';
   const overlay = !!message;
   const playing = controller.activated && ['playing', 'buffering'].includes(phase);
   // While the picture moves, a trouble is said on its edge and never over it.
   const banner = overlay ? '' : coasting ? controller.refused ? label('Hors ligne, la séance continue.') : t('Connexion perdue, le film continue…', '연결이 끊겼지만 영화는 계속됩니다…', 'Mất kết nối, phim vẫn tiếp tục…') : reconnecting;
-  const key = JSON.stringify([message, banner, held?.id, held?.name, controller.failure, needsSound, phase, playing, language()]);
+  const key = JSON.stringify([message, banner, joining, held?.id, held?.name, controller.failure, needsSound, phase, playing, language()]);
   if (controller.playbackUIKey === key) return;
   controller.playbackUIKey = key;
   $('buffering-overlay').hidden = !overlay;
@@ -319,6 +322,7 @@ function updatePlayback(controller) {
   if ($('buffering-label').textContent !== message) $('buffering-label').textContent = message;
   $('allow-sound').hidden = !needsSound || !!controller.failure;
   $('skip-member').hidden = !held || !overlay;
+  $('ask-pause').hidden = joining !== 'struggling' || !overlay;
   $('skip-member').textContent = held ? t(`Continuer sans ${held.name}`, `${held.name} 님 없이 계속하기`, `Tiếp tục không có ${held.name}`) : '';
   $('skip-member').dataset.member = held?.id ?? '';
   $('playback-status').textContent = overlay ? '' : phase === 'paused' ? t('En pause', '일시정지') : '';
@@ -922,9 +926,17 @@ function openPlayer(id, roomState, context) {
       }
       $('webcam-toggle').hidden = !message.webcam?.enabled || isTv();
       webcam?.announce();
+      // Nobody waits for somebody whose film is broken: the others are told why they go on alone.
+      for (const member of message.members) {
+        if (!member.failed) broken.delete(member.id);
+        else if (member.id !== controller.memberId && !broken.has(member.id)) {
+          broken.add(member.id);
+          notice(t(`${member.name} ne peut plus lire le film. La séance continue.`, `${member.name} 님은 영화를 재생할 수 없습니다. 상영은 계속됩니다.`, `${member.name} không xem được phim nữa. Buổi xem vẫn tiếp tục.`));
+        }
+      }
       const key = JSON.stringify([movie?.id, movie?.title, message.code, controller.memberId,
-        language(), message.members.map(({ id, name, waiting, absent, catching, reason, blockers, failure, buffered }) =>
-          [id, name, waiting, absent, catching, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
+        language(), message.members.map(({ id, name, waiting, absent, catching, failed, reason, blockers, failure, buffered }) =>
+          [id, name, waiting, absent, catching, failed, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
       if (controller.roomUIKey === key) return;
       controller.roomUIKey = key;
       $('movie-title').textContent = movie?.title ?? ''; $('room-movie').value = movie?.id ?? '';
@@ -938,7 +950,7 @@ function openPlayer(id, roomState, context) {
         const item = el('li'); item.dataset.ready = String(!member.waiting);
         item.append(el('span', ([...member.name.trim()][0] ?? '?').toUpperCase(), 'avatar'),
           el('strong', `${member.name}${member.id === controller.memberId ? t(' · vous', ' · 나') : ''}`),
-          el('span', member.absent ? t('Reconnexion…', '다시 연결 중…') : member.catching ? t('Rattrape le film…', '따라잡는 중…', 'Đang bắt kịp…') : member.waiting ? t('Chargement…', '준비 중…') : t('Prêt', '준비 완료'), member.waiting || member.absent || member.catching ? undefined : 'visually-hidden'));
+          el('span', member.failed ? t('Lecture impossible', '재생할 수 없음', 'Không phát được') : member.absent ? t('Reconnexion…', '다시 연결 중…') : member.catching ? t('Rattrape le film…', '따라잡는 중…', 'Đang bắt kịp…') : member.waiting ? t('Chargement…', '준비 중…') : t('Prêt', '준비 완료'), member.waiting || member.absent || member.catching || member.failed ? undefined : 'visually-hidden'));
         if (member.waiting && member.reason) item.append(el('small', why(member), 'track-tag'));
         return item;
       }));
@@ -1003,6 +1015,7 @@ $('admin-tabs').addEventListener('keydown', event => {
   showTab(next.dataset.tab); next.focus();
 });
 $('skip-member').addEventListener('click', () => { const { member } = $('skip-member').dataset; act('skip', member); player?.skip(member); });
+$('ask-pause').addEventListener('click', () => { act('pause'); player?.command('pause'); });
 $('allow-sound').addEventListener('click', handle(() => player?.activate()));
 $('copy-invite').addEventListener('click', handle(() => { act('invite'); return copyLink(`${location.origin}/#invite=${encodeURIComponent($('room-code').textContent)}`); }));
 $('upload-file').addEventListener('change', handle(async () => {

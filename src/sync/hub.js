@@ -107,7 +107,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     ...(room.voice ? { voice: room.voice } : {}), ...(room.webcam ? { webcam: room.webcam } : {}),
     state: snapshot, movie,
     sync: { minBuffer: room.engine.minBuffer, lowBuffer: room.engine.lowBuffer },
-    members: details ? members : members.map(({ id, name, waiting, absent, catching }) => ({ id, name, waiting, absent, catching })),
+    members: details ? members : members.map(({ id, name, waiting, absent, catching, failed }) => ({ id, name, waiting, absent, catching, failed })),
   });
 
   const state = (room, { details = true } = {}) =>
