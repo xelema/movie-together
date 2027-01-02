@@ -277,6 +277,9 @@ export class HlsJsBackend {
   subtitleTracks() {
     return this.hls.subtitleTracks.map((track, index) => ({ index, label: track.name || track.lang }));
   }
+  // How far the film can play without the network from `end`, where the decodable buffer stops:
+  // what the reserve holds right after it, for the track that runs out first.
+  coverage(end) { return this.reserve?.coverage(end) ?? end; }
   // Null when every load goes through, 'retrying' while some wait for the network, 'stuck' when
   // one file keeps failing although others arrive.
   get trouble() { return this.loads.trouble; }

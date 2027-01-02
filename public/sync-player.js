@@ -1,7 +1,7 @@
 import { ColorRenderer, colorNeedsRenderer, nativeHdrPipeline } from './color-renderer.js';
 import { codecPlayable, createBackend, supportsMime } from './backends.js';
 import { isTv } from './device.js';
-import { INTERNAL_EVENT_MS, SEEK_SETTLE_MS, HEAD_GAP, SPEED_CHECK_MS, speedObeyed, selfCaused, roomTarget, decide, playableSpan, readyBlockers, canBegin, subtitleFontSize, shownSubtitleTrack, reviveSubtitleCues } from './sync-core.js';
+import { INTERNAL_EVENT_MS, SEEK_SETTLE_MS, HEAD_GAP, SPEED_CHECK_MS, speedObeyed, aimLead, selfCaused, roomTarget, decide, playableSpan, readyBlockers, canBegin, subtitleFontSize, shownSubtitleTrack, reviveSubtitleCues } from './sync-core.js';
 
 // A socket not seen empty for this long is frozen: reports wait for it to drain.
 const SOCKET_STALL_MS = 1000;
@@ -24,6 +24,14 @@ const ENTRY_BUFFER = 12;
 const SEEK_LOST_MS = 3000;
 // Longest a hidden tab stays quiet while messages reach it.
 const HIDDEN_EVERY_MS = 500;
+// A socket that says nothing for this long is replaced, whatever it looks like: a dead network
+// closes nothing, and the page would wait for an event that may never come. An opening that
+// takes longer than the second delay is given up, and retried like any other.
+const REPLACE_AFTER_MS = 4000, CONNECT_MAX_MS = 5000;
+// How long a command waits for the room's answer before the film is put back in step.
+const ASKED_MS = 3000;
+// Longest the room is told that a change of language explains a short buffer.
+const SWITCHING_MS = 5000;
 // Left alone on the name dialog, the film stops following the room after this long.
 const ENTRY_IDLE_MS = 120_000;
 
@@ -66,6 +74,9 @@ export class SyncPlayer {
     this.lastMessage = 0; this.lastEpoch = -1; this.internalUntil = 0; this.pendingPauses = 0; this.pendingPlays = 0;
     this.waitingAt = null; this.stallAt = null;
     this.rateWorks = true; this.holdUntil = null;
+    // A clock measured on a new connection takes over once it is as good as the one in use.
+    this.nextClock = null; this.bootId = null; this.protocol = 1;
+    this.aim = null; this.asked = null; this.switchingUntil = 0;
     this.retries = 0; this.listeners = []; this.observers = [];
     // Defaults until the room publishes its sync policy in welcome.
     this.sync = { minBuffer: 8, lowBuffer: 3, tickMs: 200, startDelay: 1000 };
@@ -137,8 +148,10 @@ export class SyncPlayer {
     // A dead network leaves the socket open but silent: report once, and surface the reason
     // now rather than waiting for a close event. Nobody asked for a pause: the room stays
     // willing to play and starts again by itself when the network is back.
-    this.listen(window, 'offline', () => { this.report(false);
-      this.onStatus('Connexion perdue. Séance en pause. / 연결이 끊겨 일시정지되었습니다.'); });
+    this.listen(window, 'offline', () => {
+      if (this.coasting) { this.emit('coasting', { on: true }); return; }
+      this.report(false); this.onStatus('Connexion perdue. Séance en pause. / 연결이 끊겨 일시정지되었습니다.');
+    });
     this.listen(window, 'online', () => {
       if (this.disposed || this.failure || this.held) return;
       if (!this.ws || this.ws.readyState >= (WebSocket.CLOSING ?? 2)) {
@@ -154,7 +167,7 @@ export class SyncPlayer {
     // Some devices only have HDR on the plane their video goes to.
     this.hdrVideo = matchMedia('(video-dynamic-range: high)');
     this.listen(this.hdrVideo, 'change', () => this.updateColorPath());
-    this.interval = setInterval(() => { this.reconcile(); this.report(); }, 200);
+    this.interval = setInterval(() => this.beat(), 200);
     this.pinger = setInterval(() => this.ping(), 2000);
     // Journalisation : résumé de l'horloge toutes les cinq secondes, lu par la
     // télémétrie sans toucher à la synchronisation.
@@ -292,29 +305,55 @@ export class SyncPlayer {
     return true;
   }
   ping() { this.send({ type: 'ping', sentAt: performance.now() }); }
+  beat() { this.watchLink(); this.reconcile(); this.report(); }
+  // The room hears us and we hear it.
+  get linked() {
+    return this.ws?.readyState === WebSocket.OPEN && navigator.onLine !== false && performance.now() - this.lastMessage <= this.silenceMs;
+  }
+  // It does not, and it was playing: the film goes on with what is in hand, on the last clock
+  // known, for as long as the seat is kept. In a room that waits or is paused, nothing moves.
+  get coasting() {
+    return !this.linked && this.state?.phase === 'playing' && this.protocol >= 2 && !this.failure &&
+      this.serverTime() >= this.state.startsAt && performance.now() - this.lastMessage < (this.sync.outageMax ?? 0);
+  }
+  watchLink() {
+    if (this.disposed || this.held || this.failure || !this.ws) return;
+    const now = performance.now();
+    if (this.ws.readyState === WebSocket.OPEN && now - Math.max(this.lastMessage, this.openedAt ?? 0) > REPLACE_AFTER_MS) this.connect();
+    else if (this.ws.readyState === 0 && now - this.connectAt > CONNECT_MAX_MS) this.ws.close();
+  }
   connect() {
     if (this.disposed) return;
     clearTimeout(this.retry); this.retry = null;
-    const connectAt = performance.now();
+    // One connection at a time: what the last one still says is ignored from here on.
+    const old = this.ws, connectAt = this.connectAt = performance.now();
+    // Where the picture is, for a room that stopped because nobody was left to watch.
+    const at = this.state && this.decoded ? `&at=${this.position().toFixed(2)}` : '';
     this.emit('ws', { ev: 'connect', to: 0, retries: this.retries || undefined });
     this.drainedAt = performance.now();
-    const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?room=${this.roomId}&v=2&seat=${this.seat}`);
+    const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?room=${this.roomId}&v=2&seat=${this.seat}${at}`);
+    if (old && old.readyState < 2) old.close();
     let opened = false;
     ws.onopen = () => {
       if (this.disposed || this.ws !== ws) return;
       this.emit('ws', { ev: 'open', to: 1, ms: Math.round(performance.now() - connectAt), retries: this.retries || undefined });
       this.retries = 0; opened = true;
       if (this.name) this.send({ type: 'identify', name: this.name });
-      this.clock = new Clock(); this.lastMessage = performance.now(); this.sequence = 0;
+      if (this.clock.samples.length) this.nextClock = new Clock();
+      this.sequence = 0; this.openedAt = performance.now();
+      clearInterval(this.initialPings);
       this.ping();
-      this.initialPings = setInterval(() => { this.ping(); if (this.clock.ready) clearInterval(this.initialPings); }, 60);
+      this.initialPings = setInterval(() => { this.ping(); if ((this.nextClock ?? this.clock).ready) clearInterval(this.initialPings); }, 60);
     };
     ws.onmessage = event => {
       if (this.disposed || this.ws !== ws) return;
       const message = JSON.parse(event.data);
       this.lastMessage = performance.now();
       this.emit('message');
-      if (message.type === 'pong') this.clock.sample(message.sentAt, performance.now(), message.serverNow);
+      if (message.type === 'pong') {
+        (this.nextClock ?? this.clock).sample(message.sentAt, performance.now(), message.serverNow);
+        if (this.nextClock?.ready) { this.clock = this.nextClock; this.nextClock = null; }
+      }
       if (message.type === 'voice') this.onVoice?.(message);
       if (message.type === 'webcam') this.onWebcam?.(message);
       if (message.type === 'welcome') {
@@ -322,12 +361,16 @@ export class SyncPlayer {
         // another identity, the old link leads nowhere.
         if (this.memberId !== undefined) this.onWebcam?.(message.resumed ? { type: 'webcam', action: 'resumed' } : null);
         this.memberId = message.id;
+        // Another run of the server: its clock started over, the old one means nothing.
+        if (this.bootId && message.bootId !== this.bootId && this.nextClock) { this.clock = this.nextClock; this.nextClock = null; }
+        this.bootId = message.bootId ?? null; this.protocol = message.protocol ?? 1;
         this.applySync(message.sync);
       }
       if (message.type === 'error') this.onStatus(message.error);
       if (message.type === 'state') {
         const previousPhase = this.state?.phase;
         this.state = message.state; this.lost = false;
+        if (previousPhase !== message.state.phase) this.phaseAt = performance.now();
         // Vue serveur telle que reçue ; la télémétrie la déduplique elle-même.
         this.emit('state', { phase: message.state.phase, epoch: message.state.epoch,
           pos: message.state.position, startsAt: message.state.startsAt, dur: message.state.duration,
@@ -338,7 +381,7 @@ export class SyncPlayer {
         // A paused room does not need to hold the screen awake.
         if (this.activated && message.state.phase !== 'paused') this.acquireWakeLock(); else this.releaseWakeLock();
         if (message.movie !== undefined && (message.movie?.id !== this.movie?.id || message.movie?.generation !== this.movie?.generation)) this.load(message.movie);
-        if (this.lastEpoch !== this.state.epoch) { clearTimeout(this.startTimer); this.startTimer = null; this.scheduled = null; this.lastEpoch = this.state.epoch; }
+        if (this.lastEpoch !== this.state.epoch) { clearTimeout(this.startTimer); this.startTimer = null; this.scheduled = null; this.aim = null; this.asked = null; this.lastEpoch = this.state.epoch; }
         this.reconcile();
         // A gesture that went on while its first seek was in flight sends where it settled.
         if (!this.seekTimer) this.flushSeek();
@@ -356,11 +399,15 @@ export class SyncPlayer {
         retries: this.retries || undefined, ms: Math.round(performance.now() - connectAt) });
       this.onVoice?.(null);
       if ([1000, 1008].includes(event.code)) this.onWebcam?.(null);
-      clearInterval(this.initialPings); this.pauseLocal(); clearTimeout(this.startTimer); this.state = null; this.lost = true;
+      clearInterval(this.initialPings); this.nextClock = null; this.lost = true;
       clearTimeout(this.seekTimer); this.seekTimer = null; this.seekWanted = undefined;
+      const full = event.code === 4001, over = full || [1000, 1008].includes(event.code);
       if ([1000, 1008].includes(event.code)) this.failure = 'Room fermée ou session expirée.';
-      const full = event.code === 4001;
-      this.onStatus(event.code === 1000 || event.code === 1008 ? 'Room fermée ou session expirée.'
+      // A connection that drops says nothing of the film: what the room was doing and its clock
+      // are kept, and coasting() tells whether the picture may go on.
+      if (over || !this.coasting) { this.pauseLocal(); clearTimeout(this.startTimer); this.startTimer = null; }
+      if (over) this.state = null;
+      if (over || !this.coasting) this.onStatus([1000, 1008].includes(event.code) ? 'Room fermée ou session expirée.'
         : full ? 'Séance complète. Nouvelle tentative automatique.' : 'Connexion perdue. Séance en pause, reconnexion…');
       // Most drops are blips: the first retry comes almost at once, then 2, 4, 8 s and so on so a down
       // server is not hammered. A full séance retries at a steady pace instead, so a freed seat is taken
@@ -385,7 +432,7 @@ export class SyncPlayer {
     ws.onerror = () => {
       if (this.disposed || this.ws !== ws) return;
       this.emit('ws', { ev: 'error', to: this.ws?.readyState, ms: Math.round(performance.now() - connectAt) });
-      this.onStatus('Connexion à la room impossible. Vérifier l’invitation.');
+      if (!this.coasting) this.onStatus('Connexion à la room impossible. Vérifier l’invitation.');
     };
   }
   // Loads the film of a room this member has not joined yet. `room` is what
@@ -486,7 +533,7 @@ export class SyncPlayer {
     if (cadence !== this.reportEveryMs) {
       this.reportEveryMs = cadence;
       clearInterval(this.interval);
-      this.interval = setInterval(() => { this.reconcile(); this.report(); }, cadence);
+      this.interval = setInterval(() => this.beat(), cadence);
     }
     if (retune) this.tuneBuffer();
   }
@@ -649,18 +696,28 @@ export class SyncPlayer {
       if (!this.disposed && token === this.loadToken) { this.activating = false; this.reconcile(); this.report(); }
     }
   }
-  command(command, position) {
-    if (!this.state) return;
+  command(command, position, fields) {
+    if (!this.state || this.refusedOffline()) return;
     if (command === 'pause' || command === 'seek') this.pauseLocal();
-    this.send({ type: 'command', command, position, epoch: this.state.epoch });
+    this.asked = { epoch: this.state.epoch, at: performance.now() };
+    this.send({ type: 'command', command, position, epoch: this.state.epoch, at: this.clock.ready ? Math.round(this.serverTime()) : undefined, ...fields });
   }
+  // Cut off from the room, the transport does nothing: a film paused here alone would be one
+  // nobody can start again. Sound and tracks stay free.
+  refusedOffline() {
+    if (this.linked) return false;
+    this.onStatus('Hors ligne, la séance continue.');
+    return true;
+  }
+  // Starts the room without somebody it waits for, who will catch up.
+  skip(member) { this.command('skip', undefined, { member }); }
   // A drag on the progress bar fires one input per pointer move, about 60 per
   // second: relayed one by one they blew the socket's message budget and each
   // applied seek froze the room again. Only where the gesture settles is worth a
   // command, and one seek per epoch is enough: the next one waits for the state
   // that answers it.
   seek(position) {
-    if (!this.state) return;
+    if (!this.state || this.refusedOffline()) return;
     this.pauseLocal();
     this.seekWanted = position;
     clearTimeout(this.seekTimer);
@@ -684,6 +741,9 @@ export class SyncPlayer {
   // A switch is local to this viewer; if the new audio track stalls, the room
   // drops to buffering and resumes on its own once we are ready again.
   changeTrack(type, index) {
+    // The old sound goes before the new one has arrived: for a few seconds a short buffer is the
+    // change itself, not a shortage the others should stop for.
+    if (type === 'audio' && index !== this.audioChoice) this.switchingUntil = performance.now() + SWITCHING_MS;
     if (type === 'audio') this.audioChoice = index; else this.subtitleChoice = index;
     this.applyTrackChoices();
   }
@@ -695,7 +755,8 @@ export class SyncPlayer {
     const action = decide({
       activating: this.activating, state: this.state, clockReady: this.clock.ready,
       hidden: document.hidden, online: navigator.onLine !== false,
-      silent: performance.now() - this.lastMessage > this.silenceMs,
+      silent: !this.linked, coasting: this.coasting, selfReliant: this.protocol >= 2,
+      asked: !!this.seekTimer || (this.asked !== null && this.asked.epoch === this.state?.epoch && performance.now() - this.asked.at < ASKED_MS),
       decoded: this.decoded, seeking: this.seeking, paused: this.video.paused,
       currentTime: this.video.currentTime,
       bufferedStart: playableSpan(timeRanges(this.video.buffered), this.target() + this.offset)?.start ?? 0,
@@ -705,6 +766,7 @@ export class SyncPlayer {
     });
     if (action.pause) this.pauseLocal();
     if (action.hold) this.hold(action.hold);
+    if (action.catchUp) this.catchUp();
     if (action.seekTo !== undefined) this.seekLocal(action.seekTo);
     if (action.scheduleStart) {
       clearTimeout(this.startTimer); this.scheduled = this.state.startsAt;
@@ -721,6 +783,30 @@ export class SyncPlayer {
     // periodic poke: cuechange cannot fire on cues that never activate.
     const keep = this.subtitleChoice < 0 ? null : shownSubtitleTrack(Array.from(this.video.textTracks), this.subtitleChoice);
     if (keep) reviveSubtitleCues(keep, this.video.currentTime);
+  }
+  // Goes to where the room is. In what is already loaded, that is one jump. Otherwise the aim is
+  // ahead of the room, which comes to it while the first segments arrive, and is moved only once
+  // the room is out of reach of what is on its way.
+  catchUp() {
+    const { video } = this, target = this.target() + this.offset, span = playableSpan(timeRanges(video.buffered), target);
+    const needed = this.aim ? Math.min(this.sync.minBuffer, (this.state.duration ?? Infinity) + this.offset - target - 0.5) : 1;
+    if (span && span.end - target > needed) {
+      this.emit('catch-up', { from: Math.round(this.position() * 10) / 10, to: Math.round(this.target() * 10) / 10, aims: this.aim?.tries });
+      this.aim = null;
+      // The jump itself takes a moment.
+      this.seekLocal(Math.max(span.start, target + 0.15));
+      if (video.paused) { this.scheduled = this.state.startsAt; this.begin(); }
+      return;
+    }
+    if (!video.paused) this.pauseLocal();
+    if (this.aim) {
+      const reach = bufferEnd(video) + (this.movie?.maxSegmentSeconds ?? 10);
+      if (target <= reach && target >= this.aim.at - aimLead(this.aim.lead, this.aim.tries) - 2) return;
+    }
+    const tries = this.aim ? this.aim.tries + 1 : 0, lead = this.aim?.lead ?? entryLead(this.clock.worst || 0);
+    const end = (this.state.duration ?? Infinity) + this.offset, ahead = target + aimLead(lead, tries);
+    this.aim = { at: ahead + this.sync.minBuffer < end ? ahead : target, tries, lead };
+    this.seekLocal(this.aim.at);
   }
   // Measured over each correction long enough to tell. A seek, a stall or a new speed starts
   // the measure again. The verdict, once bad, holds for the séance.
@@ -759,7 +845,7 @@ export class SyncPlayer {
     if (this.seekTimer) return;
     if (!canBegin({ state: this.state, scheduled: this.scheduled, activated: this.activated,
       failure: this.failure, hidden: document.hidden,
-      silent: performance.now() - this.lastMessage > this.silenceMs })) return;
+      silent: !this.linked && !this.coasting })) return;
     if (this.serverTime() < this.state.startsAt) {
       this.startTimer = setTimeout(() => this.begin(), Math.ceil(this.state.startsAt - this.serverTime())); return;
     }
@@ -809,7 +895,7 @@ export class SyncPlayer {
       rendererReady: !this.colorRenderer || (this.colorRenderer.ready && !this.colorRenderer.failed),
       recovering: this.recovering, activated: this.activated, clockReady: this.clock.ready,
       hidden: document.hidden, online: navigator.onLine !== false,
-      silent: performance.now() - this.lastMessage >= this.silenceMs,
+      silent: !this.linked, coasting: this.coasting,
       seeking: this.video.seeking, readyState: this.video.readyState, paused: this.video.paused && this.holdUntil === null,
       ...this.stall(now), ahead: bufferEnd(this.video) - this.video.currentTime, lowBuffer: this.sync.lowBuffer,
       position, target: this.target(), serverNow: this.serverTime(),
@@ -827,10 +913,14 @@ export class SyncPlayer {
     // a few frames past its position when that is the first picture it can show.
     const head = playableSpan(timeRanges(this.video.buffered), this.video.currentTime)?.start;
     const bufferedStart = head === undefined ? null : Math.max(0, head - this.offset);
+    // How far the picture can go without the network: what this page last said of it is what the
+    // room relies on when it no longer hears from it.
+    const coverUntil = Math.max(bufferedUntil, Math.min(this.state.duration ?? Infinity, (this.backend?.coverage?.(bufferEnd(this.video)) ?? 0) - this.offset));
+    if (bufferedUntil - position >= this.sync.minBuffer) this.switchingUntil = 0;
     const sequence = this.sequence++;
     this.send({ type: 'report', epoch: this.state.epoch, sequence, position,
       bufferedUntil,
-      bufferedStart,
+      bufferedStart, coverUntil: Math.round(coverUntil * 1000) / 1000, switching: performance.now() < this.switchingUntil || undefined,
       ready, rtt: this.clock.ready ? Math.round(this.clock.worst) : undefined,
       blockers: ready ? undefined : blockers, failure: this.failure ?? null,
       ackStartsAt: ready && this.scheduled === this.state.startsAt ? this.scheduled : null });
@@ -840,7 +930,7 @@ export class SyncPlayer {
       this.reportSignature = signature;
       this.emit('report', { epoch: this.state.epoch, seq: sequence, pos: position, bufferedUntil, bufferedStart,
         ready, blockers: ready ? undefined : blockers, failure: this.failure ?? null,
-        ahead: Math.max(0, bufferedUntil - position) });
+        ahead: Math.max(0, bufferedUntil - position), cover: Math.round(coverUntil - position) });
     }
   }
   dispose() {

@@ -63,6 +63,21 @@ export class Reserve {
     return total;
   }
 
+  // Media time up to which every track goes on from `end` with ready segments alone. A missing
+  // one stops it there, and so does the one hls.js is loading itself: it is in neither place yet.
+  coverage(end) {
+    let until = Infinity;
+    for (const type of KINDS) {
+      const anchor = this.anchors[type], list = anchor && this.fragments(type, anchor.level);
+      if (!list?.length) continue;
+      let cursor = end;
+      let i = list.findIndex(frag => frag.start + frag.duration > end + 0.1);
+      for (; i >= 0 && i < list.length && list[i].start <= cursor + 0.1 && this.entries.get(list[i].url)?.data; i++) cursor = list[i].start + list[i].duration;
+      until = Math.min(until, cursor);
+    }
+    return until === Infinity ? end : until;
+  }
+
   // hls.js wants this fragment now: hand over what the reserve holds (ready or
   // still downloading), or null when hls.js must fetch it itself.
   take(frag) {
