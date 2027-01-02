@@ -49,7 +49,7 @@ export async function openDisk(onBroken) {
   let disk = null;
   try {
     const name = Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, '0')).join('');
-    disk = new DiskStore(new Worker('/disk-worker.js'), { onBroken });
+    disk = new DiskStore(new Worker(new URL('./disk-worker.js', import.meta.url)), { onBroken });
     Object.assign(disk, await disk.call('open', { name, slowest: SLOWEST_MB }, OPEN_MS));
     return disk;
   } catch { clearTimeout(disk?.timer); disk?.worker.terminate(); return null; }
