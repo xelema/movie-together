@@ -459,6 +459,89 @@ test('the film follows a room that plays behind the name dialog, inside what is 
   assert.equal(video.currentTime, 5);
 });
 
+// The room plays at 20 s, this member is in step and holds 100 s.
+const inStep = (player, video, { ahead = 100 } = {}) => {
+  player.activated = true; player.sync.lowBuffer = 5;
+  video.buffered = { length: 1, start: () => 0, end: () => video.currentTime + ahead };
+  Object.assign(video, { currentTime: 20, paused: false });
+  for (let i = 0; i < 3; i++) player.clock.sample(performance.now() - 10, performance.now(), performance.now());
+  deliver(player, { epoch: 4, phase: 'playing', position: 15, startsAt: performance.now() - 5000, duration: 1000 });
+};
+
+test('a hiccup of less than a second with film in hand stays unknown to the room', async t => {
+  const advance = virtualTime(t);
+  const { video, create } = fakeDom(t);
+  const { player, sent } = create();
+  inStep(player, video);
+  const reports = () => sent.filter(message => message.type === 'report'), keep = () => { player.lastMessage = performance.now(); };
+  video.readyState = 2; video.fire('waiting');
+  for (let i = 0; i < 4; i++) { await advance(200); keep(); }
+  assert.ok(reports().length > 2 && reports().every(report => report.ready), JSON.stringify(reports().find(report => !report.ready)));
+  // It lasts: the room has to know.
+  await advance(400);
+  assert.equal(reports().at(-1).ready, false);
+  assert.ok(reports().at(-1).blockers.includes('stalled') && reports().at(-1).blockers.includes('data'));
+  // The picture is back, even if the browser never says so.
+  video.readyState = 4; video.currentTime = 21.5; keep();
+  await advance(200);
+  assert.equal(reports().at(-1).ready, true);
+});
+
+test('running out of film is told at once', async t => {
+  virtualTime(t);
+  const { video, create } = fakeDom(t);
+  const { player, sent } = create();
+  inStep(player, video, { ahead: 2 });
+  video.readyState = 2; video.fire('waiting');
+  const report = sent.filter(message => message.type === 'report').at(-1);
+  assert.equal(report.ready, false);
+  assert.ok(report.blockers.includes('stalled'));
+});
+
+test('a hole the engine steps over is no command, a seek of the system player is one', t => {
+  const { video, create } = fakeDom(t);
+  const { player, sent } = create();
+  inStep(player, video); player.decoded = true;
+  player.backend = {};
+  video.fire('seeking');
+  assert.deepEqual(commands(sent), []);
+  player.backend = { relaysSeeks: true };
+  video.fire('seeking');
+  assert.deepEqual(commands(sent).map(({ command }) => command), ['seek']);
+});
+
+test('losing the network asks nobody to pause', t => {
+  const { video, win, create } = fakeDom(t);
+  const { player, sent } = create();
+  inStep(player, video);
+  navigator.onLine = false; win.fire('offline');
+  assert.deepEqual(commands(sent), []);
+  assert.ok(sent.at(-1).blockers.includes('offline'));
+});
+
+test('a hidden tab whose timers sleep still answers the room and starts with it', async t => {
+  const { video, create } = fakeDom(t);
+  const { player, sent } = create();
+  inStep(player, video);
+  for (const timer of [player.interval, player.pinger]) clearInterval(timer);
+  document.hidden = true; sent.length = 0;
+  player.sentAt = performance.now() - 600;
+  const state = { epoch: 5, phase: 'buffering', position: 20, startsAt: null, duration: 1000 };
+  deliver(player, state);
+  const pings = () => sent.filter(({ type }) => type === 'ping').length;
+  assert.ok(sent.some(({ type }) => type === 'report'));
+  assert.equal(pings(), 1);
+  // Not once per message: five states a second reach it.
+  deliver(player, state);
+  assert.equal(pings(), 1);
+  // The start was armed on a timer that never fires: the next message past it does.
+  deliver(player, { epoch: 6, phase: 'playing', position: 20, startsAt: performance.now() + 30, duration: 1000 });
+  clearTimeout(player.startTimer); assert.equal(video.paused, true);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  deliver(player, { epoch: 6, phase: 'playing', position: 20, startsAt: player.state.startsAt, duration: 1000 });
+  assert.equal(video.paused, false);
+});
+
 test('a seek the browser lost is made again, while one still waiting for its film is left alone', async t => {
   const advance = virtualTime(t);
   const { video, hold } = fakeDom(t);
