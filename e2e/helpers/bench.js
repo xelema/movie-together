@@ -135,7 +135,7 @@ export const describe = freezes => freezes.length
 export const test = base.extend({
   // `evening({ film, names, play })`: a server, a room and its viewers, playing.
   evening: async ({ browser }, use) => {
-    const open = [];
+    const open = [], everybody = [];
     await use(async ({ film: name = 'long', names = ['A', 'B'], room: options, server: serverOptions, play = true, position = 0, ahead = 20, init, onDisk } = {}) => {
       const movie = await film(name);
       const server = await startServer(serverOptions);
@@ -148,7 +148,7 @@ export const test = base.extend({
         if (more.link) relay.link(more.link);
         const viewer = await openViewer(browser, { relay, room: bench.room, name: viewerName, cookie: await server.guest(bench.room.code), init, onDisk, ...more });
         open.push(() => viewer.close());
-        bench.viewers.push(viewer);
+        bench.viewers.push(viewer); everybody.push(viewer);
         return viewer;
       };
       for (const viewerName of names) await bench.join(viewerName);
@@ -163,6 +163,8 @@ export const test = base.extend({
       return bench;
     });
     for (const close of open.reverse()) await close().catch(() => {});
+    // A page that threw somewhere proves nothing, whatever it showed.
+    expect(everybody.flatMap(({ name, errors }) => errors.map(error => `${name}: ${error}`)), 'errors in the pages').toEqual([]);
   },
 });
 export { expect };

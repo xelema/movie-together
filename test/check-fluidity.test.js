@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { CRITERIA, browserResults, judge, select, unexpectedSkips, unitResults } from '../scripts/check-fluidity.js';
+import { readFile, readdir } from 'node:fs/promises';
+import { CRITERIA, PROOFS, browserResults, judge, select, unexpectedSkips, unitResults } from '../scripts/check-fluidity.js';
 
 test('the score covers the criteria of the roadmap, no more and no less', async () => {
   const roadmap = await readFile(new URL('../docs/fluidity-roadmap.md', import.meta.url), 'utf8');
@@ -16,6 +17,13 @@ test('a mistyped selection is refused rather than scored', () => {
   assert.equal(select([]).run.length, 39);
   assert.equal(select(['--full']).run.length, 41);
   assert.deepEqual(unexpectedSkips('ok 1 - fine\nok 2 - needs a codec # SKIP none here'), ['needs a codec']);
+});
+
+test('the number of unit tests a criterion asks for is the number there are', async () => {
+  const folder = new URL('./', import.meta.url), counts = {};
+  for (const name of await readdir(folder)) if (name.endsWith('.test.js'))
+    for (const [, id] of (await readFile(new URL(name, folder), 'utf8')).matchAll(/^test\('\[(F\d+)\]/gm)) counts[id] = (counts[id] ?? 0) + 1;
+  for (const { id, where } of CRITERIA) if (where?.length === 1 && where[0] === 'unit') assert.equal(counts[id], PROOFS[id] ?? 1, id);
 });
 
 test('absent, skipped, failed or flaky, a criterion does not count', () => {
