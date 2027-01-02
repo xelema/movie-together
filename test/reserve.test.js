@@ -192,6 +192,10 @@ test('what hls.js already has counts in the cover, even once it left the reserve
   // One hls.js is still loading is nowhere yet.
   reserve.anchors.main = lists.main[3]; reserve.entries.delete(lists.main[3].url);
   assert.equal(reserve.coverage(28), 30);
+  // Nor is one that was jumped over.
+  await give(lists.main[9]); await give(lists.audio[24]);
+  for (const url of [...reserve.entries.keys()]) reserve.entries.delete(url);
+  assert.equal(reserve.coverage(40), 40);
 });
 
 test('the smallest memory still gets two pictures ahead of sound that does not fit', async () => {
