@@ -281,6 +281,9 @@ export class HlsJsBackend {
 }
 
 export class NativeHlsBackend {
+  // The system player shows its own controls in fullscreen: its seeks are the viewer's.
+  relaysSeeks = true;
+
   constructor(video, url, { onTracksChanged } = {}) {
     this.video = video;
     // Native HLS presents a zero-based playlist timeline; MSE retains media PTS.

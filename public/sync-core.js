@@ -10,6 +10,11 @@ export const selfCaused = (now, internalUntil) => now <= internalUntil;
 // leaves for the room.
 export const SEEK_SETTLE_MS = 150;
 
+// A picture that stops for less than this, with film in hand, is this member's own business: its
+// drift stays under what reconcile() corrects, so the hiccup leaves no trace. Firefox has one
+// at the first choice of subtitles, hls.js when it steps over a hole.
+export const STALL_GRACE_MS = 1000;
+
 // A remuxed film can start a few frames after zero, and nothing plays before that
 // first decodable frame: a start position behind it is unreachable, so the member
 // aims at the head instead. The room applies the same allowance to accept such a
@@ -91,8 +96,12 @@ export function decide({ activating, state, clockReady, hidden, online, silent,
 // decode progress and alignment all folded in. `readyBlockers` names each
 // failing gate; the names ride the report so a stuck séance can say why.
 export function readyBlockers({ state, failure, rendererReady, recovering, activated,
-  clockReady, hidden, online, silent, seeking, readyState, paused, position, target, serverNow }) {
+  clockReady, hidden, online, silent, seeking, readyState, stalled = false, stalledFor = Infinity,
+  ahead = 0, lowBuffer = Infinity, paused, position, target, serverNow }) {
   const running = state.phase === 'playing' && serverNow > state.startsAt + 700;
+  // Only while the film runs: before a start, it would let the room go before a seek has landed.
+  // And only with film in hand: a real shortage stops the room at once.
+  const graced = state.phase === 'playing' && serverNow > state.startsAt && ahead > lowBuffer && stalledFor < STALL_GRACE_MS;
   const blockers = [];
   if (failure) blockers.push('failure');
   if (!rendererReady) blockers.push('renderer');
@@ -101,8 +110,9 @@ export function readyBlockers({ state, failure, rendererReady, recovering, activ
   if (!clockReady) blockers.push('clock');
   if (!online) blockers.push('offline');
   if (silent) blockers.push('silent');
-  if (seeking) blockers.push('seeking');
-  if (readyState < 3) blockers.push('data');
+  if (seeking && !graced) blockers.push('seeking');
+  if (readyState < 3 && !graced) blockers.push('data');
+  if (stalled && !graced) blockers.push('stalled');
   if (running && (paused || Math.abs(position - target) > 2.5)) blockers.push('drift');
   return blockers;
 }

@@ -21,6 +21,8 @@ const ENTRY_BUFFER = 12;
 // A seek still unfinished this long after it landed on film already received is lost: WebKit
 // drops one aimed at the last pictures it holds, and the whole room then waits for that member.
 const SEEK_LOST_MS = 3000;
+// Longest a hidden tab stays quiet while messages reach it.
+const HIDDEN_EVERY_MS = 500;
 // Left alone on the name dialog, the film stops following the room after this long.
 const ENTRY_IDLE_MS = 120_000;
 
@@ -58,11 +60,14 @@ export class SyncPlayer {
     this.name = name;
     this.clock = new Clock(); this.sequence = 0; this.activated = false; this.disposed = false;
     this.lastMessage = 0; this.lastEpoch = -1; this.internalUntil = 0; this.pendingPauses = 0; this.pendingPlays = 0;
+    this.waitingAt = null; this.stallAt = null;
     this.retries = 0; this.listeners = []; this.observers = [];
     // Defaults until the room publishes its sync policy in welcome.
-    this.sync = { minBuffer: 8, tickMs: 200, startDelay: 1000 };
+    this.sync = { minBuffer: 8, lowBuffer: 3, tickMs: 200, startDelay: 1000 };
     this.silenceMs = 1500; this.bufferSeconds = 30; this.reportEveryMs = 200;
-    this.listen(video, 'waiting', () => { if (this.state?.phase === 'playing' && this.serverTime() >= this.state.startsAt) this.report(false); });
+    // The element says it has nothing to show. The report decides whether the room must know.
+    this.listen(video, 'waiting', () => { this.waitingAt = video.currentTime; if (this.state?.phase === 'playing' && this.serverTime() >= this.state.startsAt) this.report(); });
+    for (const event of ['playing', 'emptied']) this.listen(video, event, () => { this.waitingAt = null; });
     this.listen(video, 'canplay', () => {
       this.recovering = false;
       this.autoActivate();
@@ -113,17 +118,21 @@ export class SyncPlayer {
       if (this.pendingPauses) { this.pendingPauses--; return; }
       if (this.state?.phase === 'playing' && this.serverTime() > this.state.startsAt) this.command('pause');
     });
-    // A seek before the first decoded frame is the engine's own jump to its start position, never the viewer's.
+    // The bar and the keys seek through player.seek(). Under hls.js, any other seek is the engine
+    // stepping over a hole, and relaying it moved the whole room. Only the native player has
+    // controls of its own (iOS fullscreen). A seek before the first decoded frame is the engine's
+    // jump to its start position, never the viewer's.
     this.listen(video, 'seeking', () => {
       this.seekingAt = performance.now();
-      if (this.decoded && !selfCaused(performance.now(), this.internalUntil) && this.state) this.command('seek', this.position());
+      if (this.backend?.relaysSeeks && this.decoded && !selfCaused(performance.now(), this.internalUntil) && this.state) this.command('seek', this.position());
     });
     this.listen(document, 'visibilitychange', () => {
       if (!document.hidden && this.activated) this.acquireWakeLock();
     });
-    // A dead network leaves the socket open but silent: pause locally, report
-    // once, and surface the reason now rather than waiting for a close event.
-    this.listen(window, 'offline', () => { this.command('pause'); this.report(false);
+    // A dead network leaves the socket open but silent: report once, and surface the reason
+    // now rather than waiting for a close event. Nobody asked for a pause: the room stays
+    // willing to play and starts again by itself when the network is back.
+    this.listen(window, 'offline', () => { this.report(false);
       this.onStatus('Connexion perdue. Séance en pause. / 연결이 끊겨 일시정지되었습니다.'); });
     this.listen(window, 'online', () => {
       if (this.disposed || this.failure || this.held) return;
@@ -325,6 +334,10 @@ export class SyncPlayer {
         if (this.scheduled === this.state.startsAt) this.report();
         this.onState(message, this);
       }
+      // A hidden tab has its timers held back, to one a minute in Chrome: messages are not, so
+      // they carry what the timers should have sent. Without the ping, the clock runs empty and
+      // the member is no longer ready.
+      if (document.hidden && performance.now() - (this.sentAt ?? 0) > HIDDEN_EVERY_MS) { this.sentAt = performance.now(); this.report(); this.ping(); }
     };
     ws.onclose = event => {
       if (this.disposed || this.ws !== ws) return;
@@ -661,6 +674,8 @@ export class SyncPlayer {
   applyTrackChoices() { this.backend?.applyChoices(this.audioChoice, this.subtitleChoice); }
   // The policy lives in sync-core.js; this only gathers observables and applies actions.
   reconcile() {
+    // The timer of a common start can be held back in a hidden tab: any message past it will do.
+    if (this.startTimer && this.state?.phase === 'playing' && this.serverTime() >= this.state.startsAt) { clearTimeout(this.startTimer); this.begin(); }
     const action = decide({
       activating: this.activating, state: this.state, clockReady: this.clock.ready,
       hidden: document.hidden, online: navigator.onLine !== false,
@@ -709,6 +724,15 @@ export class SyncPlayer {
       this.activated = false; this.activationBlocked = error.name === 'NotAllowedError'; this.emitFlags(error.name); this.onActivation(false); this.report(false);
     }
   }
+  // What stands between the element and its next picture, and for how long already.
+  stall(now) {
+    const { video } = this;
+    // Some engines never say `playing` again: a picture that moved is as good.
+    if (this.waitingAt !== null && video.currentTime > this.waitingAt + 0.05) this.waitingAt = null;
+    const stalled = this.waitingAt !== null && !video.paused;
+    this.stallAt = stalled || video.seeking || video.readyState < 3 ? this.stallAt ?? now : null;
+    return { stalled, stalledFor: this.stallAt === null ? 0 : now - this.stallAt };
+  }
   // A room that is not playing may be waiting for this member alone. When a landed
   // seek or a received segment completes what it needs to start, it learns it now, not
   // at the next tick. Only that turn is worth a message of its own: segments can arrive
@@ -737,6 +761,7 @@ export class SyncPlayer {
       hidden: document.hidden, online: navigator.onLine !== false,
       silent: performance.now() - this.lastMessage >= this.silenceMs,
       seeking: this.video.seeking, readyState: this.video.readyState, paused: this.video.paused,
+      ...this.stall(now), ahead: bufferEnd(this.video) - this.video.currentTime, lowBuffer: this.sync.lowBuffer,
       position, target: this.target(), serverNow: this.serverTime(),
     });
     const ready = force !== false && !blockers.length;

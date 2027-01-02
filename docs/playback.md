@@ -501,6 +501,26 @@ qu'à l'arrivée du nouveau.
 Ces points s'appuient sur des parties privées de hls.js. `test/hls-internals.test.js` les vérifie
 sur le fichier livré, et la version est dans l'URL de la page.
 
+## Ce qui arrête la salle, et ce qui ne l'arrête pas
+
+Un membre qui n'est plus prêt pendant la lecture fige la séance pour tous. Le signal doit donc
+être vrai.
+
+- **Un hoquet de moins d'une seconde reste local** (`STALL_GRACE_MS`, `public/sync-core.js`). Il
+  couvre `waiting`, un déplacement du moteur et un élément sans image (`stalled`, `seeking`,
+  `data`), à trois conditions : la salle joue, le départ est passé, et il reste plus de
+  `lowBuffer` d'avance. Un vrai manque de film est donc signalé sans délai. Une seconde reste sous
+  la dérive que le lecteur corrige, le hoquet ne laisse pas de trace.
+- **Un saut de hls.js n'est pas un déplacement.** hls.js avance l'élément pour passer un trou, et
+  ce `seeking` partait comme une commande à toute la salle. La barre et les touches passent
+  par `player.seek()`. Seul le lecteur natif, qui a ses propres boutons en plein écran sur iOS,
+  relaie encore les siens.
+- **Perdre le réseau n'est pas demander une pause.** L'événement `offline` le signale, la séance
+  garde son envie de jouer.
+- **Un onglet caché n'a plus de minuteries fiables** (une par minute sous Chrome). Les messages de la
+  salle, eux, arrivent toujours : ils déclenchent le rapport, la mesure d'horloge et le départ
+  que les minuteries auraient dû lancer.
+
 ## Départ commun
 
 Quand tous les membres sont prêts, la salle annonce une heure de départ
