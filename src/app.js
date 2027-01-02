@@ -4,6 +4,7 @@ import { rateLimit } from 'express-rate-limit';
 import { createServer } from 'node:http';
 import { randomBytes, randomUUID, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { mkdir, readFile, writeFile, stat, statfs, rename, unlink, rm, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +64,7 @@ const ACCOUNT_LANGUAGES = { 'fr-ko': ['fr', 'ko'], 'fr-vi': ['fr', 'vi'] };
 // protocole (docs/telemetry.md).
 const scryptAsync = promisify(scrypt);
 const MAX_SESSIONS = 2000;
+const LOOP_RESOLUTION_MS = 20, LOOP_EVERY_MS = 60_000;
 const TELEMETRY_WINDOW_MS = 60_000, TELEMETRY_REQUESTS = 60, TELEMETRY_BYTES = 8 * 1024 ** 2;
 export function createApplication({ dataDir = path.join(ROOT, 'data'), store = createStore(dataDir), password, passwords,
   origin = 'http://localhost:3000', secure = false, trustProxy = false, env = process.env,
@@ -200,6 +202,13 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
   const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: () => settings.get('loginLimit'), standardHeaders: 'draft-8', legacyHeaders: false });
   const inviteLimiter = rateLimit({ windowMs: 60_000, limit: () => settings.get('inviteLimit'), standardHeaders: 'draft-8', legacyHeaders: false });
   app.get('/healthz', (req, res) => res.json({ ok: true }));
+  // For the machine itself: a deployment asks, from inside the container, whether a film is on.
+  // The proxy reaches the app from another address and always names who it speaks for.
+  app.get('/api/activity', (req, res) => {
+    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && !req.headers['x-forwarded-for'];
+    if (!local) throw fail(404, 'Page introuvable.');
+    res.json(hub.activity());
+  });
   app.get('/api/session', (req, res) => res.json({ authenticated: !!req.session, admin: !!req.session?.admin, adminRole: req.session?.adminRole ?? null, adminLanguages: req.session?.adminLanguages ?? null }));
   app.post('/api/login', loginLimiter, async (req, res) => {
     const attempt = typeof req.body.password === 'string' && req.body.password.length <= 512 ? req.body.password : null;
@@ -497,7 +506,8 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
       const audio = req.body.audio ?? (movie.audio ?? []).map(track => track.index);
       const subtitles = req.body.subtitles ?? previousSubtitles(movie);
       Object.assign(movie, await prepareMovie(store, movie, audio, subtitles, {
-        threads: settings.get('encodeThreads'), segmentSeconds: settings.get('segmentSeconds'),
+        // The second core belongs to the film somebody is watching.
+        threads: hub.activity().playing ? 1 : settings.get('encodeThreads'), segmentSeconds: settings.get('segmentSeconds'),
         onProgress(progress) {
           movie.progress = progress;
           if (Date.now() - lastProgress > 1000) { store.save(movie); lastProgress = Date.now(); }
@@ -768,12 +778,21 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
   // nettoyage ne doit jamais empêcher le serveur de tourner.
   journal.prune().catch(() => {});
   const pruner = setInterval(() => journal.prune().catch(() => {}), 3600_000);
+  // Whether this server ever keeps the séances waiting: how late its event loop ran, each
+  // minute, in the journal of the rooms in use. The histogram counts its own period in.
+  const loop = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS });
+  loop.enable();
+  const loopTimer = setInterval(() => {
+    const late = value => Math.max(0, Math.round(value / 1e6 - LOOP_RESOLUTION_MS));
+    hub.note({ type: 'loop', p50: late(loop.percentile(50)), p99: late(loop.percentile(99)), max: late(loop.max) });
+    loop.reset();
+  }, LOOP_EVERY_MS);
   const cleaner = setInterval(() => {
     pruneSessions();
     for (const roomId of telemetryFiles.keys()) if (!hub.get(roomId)) telemetryFiles.delete(roomId);
   }, 10_000);
   const close = async () => {
-    clearInterval(cleaner); clearInterval(pruner);
+    clearInterval(cleaner); clearInterval(pruner); clearInterval(loopTimer); loop.disable();
     await hub.close();
     await new Promise(resolve => server.close(resolve));
     await journal.close();

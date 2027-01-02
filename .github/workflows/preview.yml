@@ -125,10 +125,16 @@ jobs:
             sudo -n bash deploy/preview/down.sh "$PR_NUMBER" || true
           fi
 
+      # La construction de l'image prend les deux coeurs de la VM pendant plusieurs minutes.
+      - name: Un film est-il en cours en production ?
+        id: guard
+        if: steps.relevance.outputs.relevant == 'true'
+        run: bash deploy/guard.sh "preview-$PR_NUMBER" "$PR_NUMBER"
+
       # La stack permanente est installee par ce script ; --ensure la laisse telle
       # quelle si elle tourne deja avec un token DuckDNS.
       - name: S'assurer que le proxy des previews tourne
-        if: steps.relevance.outputs.relevant == 'true'
+        if: steps.relevance.outputs.relevant == 'true' && steps.guard.outputs.busy != 'true'
         env:
           DUCKDNS_TOKEN: ${{ secrets.DUCKDNS_TOKEN }}
         run: |
@@ -142,14 +148,14 @@ jobs:
           fi
 
       - name: Construire l'image de la PR
-        if: steps.relevance.outputs.relevant == 'true'
+        if: steps.relevance.outputs.relevant == 'true' && steps.guard.outputs.busy != 'true'
         run: |
           set -euo pipefail
           docker build --tag "$IMAGE:pr-$PR_NUMBER-$SHORT_SHA" .
           docker image inspect "$IMAGE:pr-$PR_NUMBER-$SHORT_SHA" >/dev/null
 
       - name: Demarrer la preview
-        if: steps.relevance.outputs.relevant == 'true'
+        if: steps.relevance.outputs.relevant == 'true' && steps.guard.outputs.busy != 'true'
         env:
           PREVIEW_ADMIN_PASSWORD: ${{ secrets.PREVIEW_ADMIN_PASSWORD }}
         run: |
@@ -161,7 +167,7 @@ jobs:
             bash deploy/preview/up.sh "$PR_NUMBER" "$IMAGE:pr-$PR_NUMBER-$SHORT_SHA"
 
       - name: Verifier la preview
-        if: steps.relevance.outputs.relevant == 'true'
+        if: steps.relevance.outputs.relevant == 'true' && steps.guard.outputs.busy != 'true'
         run: |
           set -euo pipefail
           host="pr-$PR_NUMBER.$PREVIEW_DOMAIN"
@@ -202,7 +208,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publier l'URL sur la PR
-        if: github.event_name == 'pull_request' && steps.relevance.outputs.relevant == 'true'
+        if: github.event_name == 'pull_request' && steps.relevance.outputs.relevant == 'true' && steps.guard.outputs.busy != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

@@ -140,6 +140,30 @@ grep -q 'mem_limit: 512m' "$root/compose.yaml"
 grep -Eq '^[[:space:]]*protocols h1 h2$' "$root/deploy/Caddyfile"
 grep -q 'unfilled-demo.duckdns.org' "$root/deploy/Caddyfile"
 grep -q 'header X-Robots-Tag "noindex, nofollow"' "$root/deploy/Caddyfile"
+grep -Eq '^[[:space:]]*stream_close_delay 5h$' "$root/deploy/Caddyfile"
 grep -q 'reverse_proxy unfilled-demo:80' "$root/deploy/Caddyfile"
+
+# --- deploy/guard.sh : un film en production reporte le travail et le note ---
+guard="$work/guard"
+mkdir -p "$guard"
+run_guard() {
+  : > "$guard/output"
+  PENDING_DIR="$guard/deferred" GITHUB_OUTPUT="$guard/output" STATE="$1" bash "$root/deploy/guard.sh" deploy 0123abc >/dev/null
+}
+cat > "$work/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+[ -n "$STATE" ] || exit 1
+printf '%s\n' "$STATE"
+EOF
+run_guard 'busy (1 playing, 0 paused)'
+grep -qx 'busy=true' "$guard/output"
+grep -qx '0123abc' "$guard/deferred/deploy"
+run_guard 'free (0 playing, 0 paused)'
+test ! -s "$guard/output" && test ! -e "$guard/deferred/deploy"
+run_guard 'busy (1 playing, 0 paused)'
+# Un conteneur arrete n'a aucune seance a proteger.
+run_guard ''
+test ! -s "$guard/output" && test ! -e "$guard/deferred/deploy"
 
 echo 'Deployment configuration and preservation checks passed.'

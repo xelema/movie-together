@@ -14,6 +14,11 @@ on:
         description: 'Commit a deployer (defaut : la tete de main)'
         required: false
         type: string
+      force:
+        description: 'Deployer meme si un film est en cours'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -94,8 +99,25 @@ jobs:
           echo "skip=true" >> "$GITHUB_OUTPUT"
           echo "image=$IMAGE:main-$short" >> "$GITHUB_OUTPUT"
 
-      - name: Construire l'image du commit
+      # Recreer le conteneur coupe les seances : pendant un film, le deploiement attend. Il est
+      # note sur la VM et .github/workflows/deferred.yml le relance apres la seance.
+      # Un lancement a la main passe outre, sauf s'il demande force=false.
+      - name: Un film est-il en cours ?
+        id: guard
         if: steps.relevance.outputs.skip != 'true'
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force != 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "$FORCE" = true ]; then
+            rm -f -- "$HOME/.cache/movie-together/deferred/deploy"
+            echo "deploiement force : aucune seance n'est attendue"
+            exit 0
+          fi
+          bash deploy/guard.sh deploy "$(git rev-parse HEAD)"
+
+      - name: Construire l'image du commit
+        if: steps.relevance.outputs.skip != 'true' && steps.guard.outputs.busy != 'true'
         run: |
           set -euo pipefail
           short=$(git rev-parse --short=7 HEAD)
@@ -105,7 +127,7 @@ jobs:
           echo "image construite : $IMAGE:main-$short a partir de $(git rev-parse HEAD)"
 
       - name: Ecrire l'override Compose epingle sur l'image construite
-        if: steps.relevance.outputs.skip != 'true'
+        if: steps.relevance.outputs.skip != 'true' && steps.guard.outputs.busy != 'true'
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/compose.deploy.yaml" <<EOF
@@ -121,7 +143,7 @@ jobs:
       # existants au lieu d'en creer d'autres), que le volume de films est celui de la
       # prod, et que le service app ne publie aucun port.
       - name: Verifier la configuration resolue
-        if: steps.relevance.outputs.skip != 'true'
+        if: steps.relevance.outputs.skip != 'true' && steps.guard.outputs.busy != 'true'
         run: |
           set -euo pipefail
           sudo -n docker compose \
@@ -159,7 +181,7 @@ jobs:
 
       - name: Noter l'image en service
         id: previous
-        if: steps.relevance.outputs.skip != 'true'
+        if: steps.relevance.outputs.skip != 'true' && steps.guard.outputs.busy != 'true'
         run: |
           set -euo pipefail
           previous=$(docker inspect --format '{{.Image}}' movie-together-app-1 2>/dev/null || true)
@@ -168,8 +190,18 @@ jobs:
 
       # Bascule du seul service app : le proxy Caddy de prod n'est pas recree, il
       # resout le nouveau conteneur par son nom DNS.
+      # La construction dure plusieurs minutes, un film a pu commencer entre-temps.
+      - name: Toujours aucun film ?
+        id: switch
+        if: steps.relevance.outputs.skip != 'true' && steps.guard.outputs.busy != 'true'
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force != 'false' }}
+        run: |
+          set -euo pipefail
+          [ "$FORCE" = true ] || bash deploy/guard.sh deploy "$(git rev-parse HEAD)"
+
       - name: Basculer le service app
-        if: steps.relevance.outputs.skip != 'true'
+        if: steps.relevance.outputs.skip != 'true' && steps.guard.outputs.busy != 'true' && steps.switch.outputs.busy != 'true'
         run: |
           set -euo pipefail
           sudo -n docker compose \
@@ -196,7 +228,7 @@ jobs:
           done
 
       - name: Verifier l'image en service
-        if: steps.relevance.outputs.skip != 'true'
+        if: steps.relevance.outputs.skip != 'true' && steps.guard.outputs.busy != 'true' && steps.switch.outputs.busy != 'true'
         run: |
           set -euo pipefail
           running=$(docker inspect --format '{{.Config.Image}}' movie-together-app-1)
@@ -237,7 +269,7 @@ jobs:
       # On ne garde que les 5 derniers tags de deploiement. `movie-together-app:latest`,
       # construite par deploy/deploy.sh, n'est jamais touchee.
       - name: Purger les anciennes images de deploiement
-        if: always() && steps.relevance.outputs.skip != 'true'
+        if: always() && steps.relevance.outputs.skip != 'true' && steps.guard.outputs.busy != 'true'
         run: |
           set -uo pipefail
           keep=$((5))
@@ -267,6 +299,15 @@ jobs:
               echo "- image conservee : \`${{ steps.relevance.outputs.image }}\`"
               echo "- verification : \`$PUBLIC_URL/healthz\`"
               echo "- statut du job : ${{ job.status }}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ '${{ steps.guard.outputs.busy || steps.switch.outputs.busy }}' = true ]; then
+            {
+              echo "## Deploiement reporte"
+              echo
+              echo "Un film est en cours. Le commit \`$(git rev-parse HEAD)\` partira apres la seance (workflow Deferred)."
+              echo "Pour ne pas attendre : lancer Deploy a la main."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi

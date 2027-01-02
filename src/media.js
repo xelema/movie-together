@@ -9,10 +9,11 @@ import { TEXT_SUBTITLE_CODECS, OCR_SUBTITLE_CODECS, SUBTITLE_DEMUXERS } from '..
 import { parseVtt, serializeVtt } from '../public/subtitle-timing.js';
 import { ocrSubtitleTrack } from './pgs-ocr.js';
 import { scanSegment, segmentEnd, repairFile, repairSeams } from './hls-pts.js';
+import { inBackground } from './background.js';
 
 export function run(binary, args, { timeout = 48 * 3600_000, cwd, onProgress, includeStderr = false } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = inBackground(spawn(binary, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }));
     let stdout = '', stderr = '', expired = false, failure = null;
     const timer = setTimeout(() => { expired = true; child.kill('SIGKILL'); }, timeout);
     let progressBuffer = '', frames = 0;

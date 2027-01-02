@@ -633,7 +633,7 @@ consigne de départ, qui gardait tout en local.
 - Fusion seulement si la CI de ce commit est verte, si les critères du lot et des lots
   précédents passent, et si la relecture par un sous-agent neuf est traitée. Aucun contrôle
   contourné, aucun push forcé sur `main`.
-- Une fusion déploie et coupe les séances. Avant de sortir une PR du brouillon et avant
+- Une fusion déploie et coupe les séances (le garde du lot 6a la reporte pendant un film). Avant de sortir une PR du brouillon et avant
   chaque fusion, vérifier en lecture seule qu'aucun film n'est en cours. Après, vérifier le
   workflow Deploy et `/healthz`. En cas d'échec, revenir à un état sain avant toute autre
   fusion.

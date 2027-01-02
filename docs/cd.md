@@ -1,6 +1,6 @@
 # Livraison continue
 
-Trois workflows GitHub Actions : **Checks** tourne sur un runner hébergé par
+Quatre workflows GitHub Actions : **Checks** tourne sur un runner hébergé par
 GitHub (gratuit et illimité sur un dépôt public), **Deploy** et **Preview** sur le
 runner self-hosted installé sur la VM de production, parce qu'ils y pilotent
 Docker, les ports et Caddy en `sudo`.
@@ -17,6 +17,7 @@ Docker, les ports et Caddy en `sudo`.
 - `.github/workflows/deploy.yml` (**Deploy**) : déploiement en production dès que
   **Checks** passe sur `main`, sauf si le merge ne change ni l'image ni le conteneur.
 - `.github/workflows/preview.yml` (**Preview**) : URL temporaire par pull request.
+- `.github/workflows/deferred.yml` (**Deferred**) : relance ce qu'un film en cours a reporté.
 
 ## Déploiement de la production
 
@@ -71,8 +72,25 @@ Un nouveau `COPY` dans le `Dockerfile` doit aussi être ajouté à cette liste d
 Le répertoire de production (`/home/ubuntu/movie-together`) n'est **jamais écrit** par
 la chaîne : le `.env` de production, le `compose.yaml` de production et la configuration
 Caddy de production restent tels quels. Le déploiement se contente de recréer le
-conteneur `app` à partir du `compose.yaml` du dépôt. Les séances en cours sont coupées
-par la recréation du conteneur : c'est accepté, les rooms vivent en mémoire.
+conteneur `app` à partir du `compose.yaml` du dépôt.
+
+### Pendant un film, le déploiement attend
+
+Recréer le conteneur coupe les séances, et construire l'image prend les deux cœurs de la VM.
+Avant de construire, puis de nouveau avant de basculer, le workflow demande donc à
+l'application si un film est en cours (`deploy/guard.sh`). Une séance compte si elle joue, ou
+si elle est en pause ou en attente depuis moins de 30 minutes. Une room que personne n'a
+ouverte, ou un onglet oublié depuis la veille, ne retient rien.
+
+- La réponse vient de `GET /api/activity`, que l'application ne donne qu'à sa propre machine :
+  le garde l'appelle depuis l'intérieur du conteneur, et une requête passée par le proxy reçoit
+  un 404.
+- Un déploiement ou une preview reporté est noté sur la VM, dans
+  `~/.cache/movie-together/deferred`. Le workflow **Deferred** passe toutes les 20 minutes
+  et le relance une fois la séance finie, sur le même commit.
+- Lancer **Deploy** à la main passe outre (`force`, coché par défaut) et efface l'attente.
+- Un conteneur arrêté, qui ne répond pas ou trop ancien pour répondre ne retient rien : il faut
+  pouvoir réparer la production.
 
 ### Retour en arrière
 

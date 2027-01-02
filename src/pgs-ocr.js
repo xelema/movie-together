@@ -9,6 +9,7 @@
 // Timings come from the stream itself, so the produced cues are frame-accurate.
 
 import { spawn } from 'node:child_process';
+import { inBackground } from './background.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -373,9 +374,9 @@ function extractSup(source, ordinal, supPath, { ffmpeg = process.env.FFMPEG_PATH
   return new Promise((resolve, reject) => {
     // -copyts keeps the stream's own timestamps: the sup muxer rebases them to zero
     // otherwise, which would move every cue to the start of the film.
-    const child = spawn(ffmpeg, ['-v', 'error', '-y', '-protocol_whitelist', 'file,pipe', '-copyts', '-i', source,
+    const child = inBackground(spawn(ffmpeg, ['-v', 'error', '-y', '-protocol_whitelist', 'file,pipe', '-copyts', '-i', source,
       '-map', `0:s:${ordinal}`, '-c:s', 'copy', '-copyts', supPath],
-      { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+      { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] }));
     let stderr = '', expired = false;
     const timer = setTimeout(() => { expired = true; child.kill('SIGKILL'); }, timeout);
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-STDERR_MAX); });
