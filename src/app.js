@@ -740,10 +740,11 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
       }
     });
   });
-  app.get('/vendor/hls.js', (req, res) => res.sendFile(path.join(ROOT, 'node_modules/hls.js/dist/hls.min.js'), { maxAge: '1d' }));
-  app.get('/admin', (req, res) => res.sendFile(path.join(ROOT, 'public/index.html')));
+  // Served relative to a root: an absolute path with a dot folder anywhere in it is a 404 for sendFile.
+  app.get('/vendor/hls.js', (req, res) => res.sendFile('hls.min.js', { root: path.join(ROOT, 'node_modules/hls.js/dist'), maxAge: '1d' }));
+  app.get('/admin', (req, res) => res.sendFile('index.html', { root: path.join(ROOT, 'public') }));
   for (const [file, source] of [['plyr.js', 'plyr.min.js'], ['plyr.css', 'plyr.css'], ['plyr.svg', 'plyr.svg']]) app.get(`/vendor/${file}`, (req, res) =>
-    res.sendFile(path.join(ROOT, 'node_modules/plyr/dist', source), { maxAge: '1d' }));
+    res.sendFile(source, { root: path.join(ROOT, 'node_modules/plyr/dist'), maxAge: '1d' }));
   app.use('/fonts', express.static(path.join(ROOT, 'public/fonts'), { maxAge: '30d' }));
   app.use(express.static(path.join(ROOT, 'public')));
   app.use((req, res) => res.status(404).json({ error: 'Page introuvable.' }));
