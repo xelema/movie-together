@@ -603,8 +603,11 @@ test('track and settings choices stay viewer-local while only the transport move
       await tap(spot);
       await expect.poll(() => latest.get(phone)?.state?.phase, { timeout: 15_000 }).toBe('playing');
       await expect.poll(() => guest.locator('#video').evaluate(video => video.paused)).toBe(false);
+      // A member leaving pauses the room: wait for it, then resume. Leaving is the button. A tab
+      // that closes looks like a cut from the room, which plays on and keeps the seat.
+      await phone.evaluate(() => document.querySelector('#leave').click());
+      await expect(phone.locator('#entry')).toBeVisible();
       await touchContext.close();
-      // A member leaving pauses the room: wait for it, then resume.
       await expect.poll(() => latest.get(host)?.state?.phase).toBe('paused');
       await host.evaluate(() => window.player.command('play'));
       await expect.poll(() => latest.get(host)?.state?.phase).toBe('playing');
@@ -1096,6 +1099,8 @@ test('a voice prise survives member journeys and member failures pause the room'
       // le micro repartent en auto-masquage tactile.
       await controlsAutoHide(phone);
       await expect(phone.locator('#voice-mic')).toBeHidden();
+      await phone.evaluate(() => document.querySelector('#leave').click());
+      await expect(phone.locator('#entry')).toBeVisible();
       await touchContext.close();
       // Le départ du membre fige la séance ou la laisse reprendre seule :
       // attendre la phase, jouer si nécessaire, jamais un délai.
