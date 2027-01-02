@@ -143,7 +143,7 @@ docker compose \
   --env-file "$STATE/preview.env" \
   --file "$STATE_ROOT/compose.preview.yaml" \
   down --remove-orphans
-rm -f -- "${DATA:?}/state.json"
+rm -f -- "${DATA:?}/state.json" "${DATA:?}/rooms.json"
 docker compose \
   --project-name "pr-$PR" \
   --env-file "$STATE/preview.env" \

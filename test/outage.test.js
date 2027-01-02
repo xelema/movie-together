@@ -228,6 +228,13 @@ test('once the seats have expired too, the film waits where its viewers were, no
   assert.ok(far.bed.room.position < far.left + 111);
   const { position } = far.bed.room; far.bed.room.join('b2', { v2: true, at: 3 });
   assert.equal(far.bed.room.position, position);
+  // A phone locked long before, or a picture that never moved: it does not take the others back.
+  const early = evening(); early.bed.room.join('a2', { v2: true, at: 5 });
+  assert.ok(Math.abs(early.bed.room.position - early.left) < 0.3);
+  // The last one left with a goodbye, further on: a seat that expires later changes nothing.
+  const bye = setup(); bye.play(); bye.lose('b'); bye.run(5); bye.command('a', 'seek', { position: 700 }); bye.run(20);
+  bye.room.leave('a'); const end = bye.room.position; bye.room.leave('b');
+  assert.ok(end > 700); assert.equal(bye.room.position, end);
   // Somebody was still there: the film is where they left it.
   const stayed = setup(); stayed.play(); stayed.lose('b'); stayed.run(30); stayed.room.leave('b'); stayed.room.leave('a');
   const there = stayed.room.position; stayed.room.join('b2', { v2: true, at: 3 });
