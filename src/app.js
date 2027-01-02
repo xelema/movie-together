@@ -498,8 +498,8 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     return done;
   };
   const finishJob = (movie, done) => {
-    try { store.save(movie); }
-    catch (error) { console.error(`[movie ${movie.id.slice(0, 8)}] enregistrement impossible : ${error.message}`); }
+    try { store.save(movie); return true; }
+    catch (error) { console.error(`[movie ${movie.id.slice(0, 8)}] enregistrement impossible : ${error.message}`); return false; }
     finally { done(); }
   };
   app.post('/api/movies/:id/probe', admin, async (req, res) => {
@@ -519,6 +519,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     }
     const done = startJob(movie, 'processing', () => jobs.claimHeavy());
     res.status(202).json({ ok: true });
+    let old = [], saved = false;
     try {
       movie.progress = { stage: 'analysis', percent: 0 }; store.save(movie);
       let lastProgress = 0;
@@ -532,18 +533,13 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
           if (Date.now() - lastProgress > 1000) { store.save(movie); lastProgress = Date.now(); }
         },
       }));
-      movie.status = 'ready'; delete movie.progress;
-      // On disk before the old files go: a restart in between must find the new generation.
-      store.save(movie);
+      // Listed while the job still holds the film, erased once it is ready.
+      old = (await readdir(store.directory(movie.id), { withFileTypes: true }))
+        .filter(entry => entry.isDirectory() && ID.test(entry.name) && entry.name !== movie.generation).map(entry => path.join(store.directory(movie.id), entry.name));
+      movie.status = 'ready';
       const keptTracks = new Set((movie.subtitles ?? []).map(track => `${movie.id}:${track.id}`));
       for (const key of timingAnalyses.keys()) {
         if (key.startsWith(`${movie.id}:`) && !keptTracks.has(key)) timingAnalyses.delete(key);
-      }
-      // No active viewer can reference previous generations while a movie is prepared.
-      for (const entry of await readdir(store.directory(movie.id), { withFileTypes: true })) {
-        if (entry.isDirectory() && ID.test(entry.name) && entry.name !== movie.generation) {
-          await rm(path.join(store.directory(movie.id), entry.name), { recursive: true, force: true });
-        }
       }
     } catch (error) {
       // A failed run never replaces a working one: a previous generation keeps playing.
@@ -551,7 +547,11 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
       movie.status = servable ? 'ready' : 'failed'; movie.error = error.message;
       console.error(`[movie ${movie.id.slice(0, 8)}] préparation en échec : ${error.message}`);
     }
-    finally { delete movie.progress; finishJob(movie, done); }
+    // Ready and free at the same instant: what is asked of a film shown as ready is not refused.
+    finally { delete movie.progress; saved = finishJob(movie, done); }
+    // No viewer can reference a previous generation by now. They only go once the film on disk names
+    // the new one: a restart in between must find it.
+    if (saved) for (const folder of old) await rm(folder, { recursive: true, force: true }).catch(error => console.warn(`[movie ${movie.id.slice(0, 8)}] ancienne version non effacée : ${error.message}`));
   });
   app.patch('/api/movies/:id', admin, (req, res) => {
     const movie = jobs.idle(req.params.id);
