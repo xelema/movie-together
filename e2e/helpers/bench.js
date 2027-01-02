@@ -25,7 +25,7 @@ const probe = sampleMs => {
     if (player && player !== hooked) {
       hooked = player;
       player.observe((type, fields) => {
-        if (['ws', 'mediaError', 'retrying', 'reserve', 'speed', 'resume'].includes(type)) log(type, fields);
+        if (['ws', 'mediaError', 'retrying', 'reserve', 'speed', 'link', 'catch-up'].includes(type)) log(type, fields);
         if (type === 'report' && !fields.ready) log('unready', { blockers: fields.blockers, ahead: fields.ahead });
       });
     }

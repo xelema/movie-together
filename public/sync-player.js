@@ -59,8 +59,8 @@ export function bufferEnd(video) {
 }
 
 export class SyncPlayer {
-  constructor({ video, roomId, name = '', forceShader = false, onStatus, onState, onTracks, onActivation, onVoice, onWebcam, held = false }) {
-    Object.assign(this, { video, roomId, forceShader, onStatus, onState, onTracks, onActivation, onVoice, onWebcam });
+  constructor({ video, roomId, name = '', forceShader = false, onStatus, onState, onTracks, onActivation, onVoice, onWebcam, onLink, held = false }) {
+    Object.assign(this, { video, roomId, forceShader, onStatus, onState, onTracks, onActivation, onVoice, onWebcam, onLink });
     this.offset = 0; this.audioChoice = 0; this.subtitleChoice = -1;
     // WebVTT's floor for the cue line: the value positionSubtitles keeps while the
     // controls are hidden, so a cue stamped before the first measurement still lands
@@ -149,7 +149,8 @@ export class SyncPlayer {
     // now rather than waiting for a close event. Nobody asked for a pause: the room stays
     // willing to play and starts again by itself when the network is back.
     this.listen(window, 'offline', () => {
-      if (this.coasting) { this.emit('coasting', { on: true }); return; }
+      this.tellLink();
+      if (this.coasting) return;
       this.report(false); this.onStatus('Connexion perdue. Séance en pause. / 연결이 끊겨 일시정지되었습니다.');
     });
     this.listen(window, 'online', () => {
@@ -305,7 +306,15 @@ export class SyncPlayer {
     return true;
   }
   ping() { this.send({ type: 'ping', sentAt: performance.now() }); }
-  beat() { this.watchLink(); this.reconcile(); this.report(); }
+  beat() { this.watchLink(); this.tellLink(); this.reconcile(); this.report(); }
+  // No message comes to say the link is gone: the page is told when it changes.
+  tellLink() {
+    const link = this.linked ? 'on' : this.coasting ? 'coasting' : 'off';
+    if (link === this.link || (this.held && !this.ws)) return;
+    this.link = link;
+    if (link === 'on') this.refused = false;
+    this.emit('link', { link, cover: this.cover }); this.onLink?.(link);
+  }
   // The room hears us and we hear it.
   get linked() {
     return this.ws?.readyState === WebSocket.OPEN && navigator.onLine !== false && performance.now() - this.lastMessage <= this.silenceMs;
@@ -706,6 +715,7 @@ export class SyncPlayer {
   // nobody can start again. Sound and tracks stay free.
   refusedOffline() {
     if (this.linked) return false;
+    this.refused = true;
     this.onStatus('Hors ligne, la séance continue.');
     return true;
   }
@@ -916,6 +926,7 @@ export class SyncPlayer {
     // How far the picture can go without the network: what this page last said of it is what the
     // room relies on when it no longer hears from it.
     const coverUntil = Math.max(bufferedUntil, Math.min(this.state.duration ?? Infinity, (this.backend?.coverage?.(bufferEnd(this.video)) ?? 0) - this.offset));
+    this.cover = Math.round(coverUntil - position);
     if (bufferedUntil - position >= this.sync.minBuffer) this.switchingUntil = 0;
     const sequence = this.sequence++;
     this.send({ type: 'report', epoch: this.state.epoch, sequence, position,
