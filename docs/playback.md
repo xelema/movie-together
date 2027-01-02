@@ -540,9 +540,10 @@ pour corriger une erreur.
 
 **La vitesse se vérifie au lieu de se supposer.** La dérive se corrige en jouant à 0,96 ou 1,04, et
 LG écrit que seule la vitesse 1,0 existe. Après 5 s de correction, le lecteur compare la
-progression réelle à celle demandée. Sans effet, il n'utilise plus la vitesse de la séance : en
-avance, il attend sur place. En retard, il se déplace dans ce qu'il a déjà chargé. La salle n'en
-sait rien dans les deux cas.
+progression réelle à celle demandée. Sans effet deux fois de suite, il n'utilise plus la vitesse
+de la séance : en avance, il attend sur place. En retard, il se déplace dans ce qu'il a déjà
+chargé. La salle n'en sait rien, sauf si ce déplacement prend plus d'une seconde, ce que
+l'autotest mesure.
 
 **Autotest.** `/device-test.html`, ouvert depuis les réglages du lecteur sur une TV ou par un
 administrateur, mesure en trois minutes ce que l'appareil sait faire : réponses HDR, film tenu

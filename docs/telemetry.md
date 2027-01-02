@@ -242,7 +242,8 @@ entière reste sans journal.
 - `retrying` — un chargement du film attend le réseau : `{file, n}` (`n` : essais déjà
   faits). hls.js n'en sait rien, aucune `mediaError` ne l'accompagne.
 - `speed` : la vitesse demandée pour rattraper la salle a-t-elle un effet sur cet appareil ?
-  `{asked, got, works}`, une fois par séance. `works: false` : elle n'est plus utilisée.
+  `{asked, got, works}` : la première mesure de la séance, puis celles qui échouent. Après deux
+  échecs de suite, `works: false` : elle n'est plus utilisée.
 - `device-test` : résultats de la page d'autotest (`/device-test.html`) : `{identity, quota,
   speed, seekMs, playMs, link, storage, memory}`, ou `{died}` avec l'étape qui a tué la page la
   fois d'avant.

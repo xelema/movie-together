@@ -138,6 +138,7 @@ async function link(film, media) {
 // --------------------------------------------------------- optional: what could kill it
 
 const STORE_STOP = 1024 * MB, CHUNK = 16 * MB, MEMORY_STOP = 512 * MB;
+const forgetStorage = () => globalThis.caches?.delete('device-test').catch(() => {});
 async function storage() {
   const estimate = await navigator.storage?.estimate?.().catch(() => null), cache = await caches.open('device-test');
   const chunk = new Uint8Array(CHUNK).map((_, i) => i * 31), started = performance.now();
@@ -145,7 +146,7 @@ async function storage() {
   try { for (; bytes < STORE_STOP; bytes += CHUNK) { mark(`stockage ${Math.round(bytes / MB)} MB`); await cache.put(`/device-test/${bytes}`, new Response(chunk)); } }
   catch (failure) { error = failure.name; }
   const speedMb = bytes / MB / ((performance.now() - started) / 1000);
-  await caches.delete('device-test');
+  await forgetStorage();
   show(t('Stockage', '저장 공간', 'Lưu trữ'), `${Math.round(bytes / MB)} MB · ${round(speedMb, 0)} MB/s${error ? ` · ${error}` : ''}`,
     { storage: { bytes, mbPerS: round(speedMb), error, quota: estimate?.quota ?? null } });
 }
@@ -175,6 +176,8 @@ async function run(button, steps) {
   document.body.dataset.done = button.id;
 }
 
+// What a killed page left on the device.
+forgetStorage();
 for (const node of document.querySelectorAll('[data-fr]')) node.textContent = node.dataset[language()] ?? node.dataset.fr;
 document.documentElement.lang = language();
 try {
@@ -182,8 +185,11 @@ try {
   if (died) { show(t('Dernier passage interrompu pendant', '지난번 중단된 단계', 'Lần trước dừng ở'), died, { died }); mark(null); send({ died }); }
 } catch { }
 $('run').addEventListener('click', async () => {
-  const films = await fetch('/api/movies').then(response => response.ok ? response.json() : []).catch(() => []);
-  const film = films.find(movie => movie.status === 'ready' && movie.renditions?.length);
+  const read = url => fetch(url).then(response => response.ok ? response.json() : null).catch(() => null);
+  // The film of the séance this page was opened from, or any film this viewer may see.
+  const room = hash.get('room') && await read(`/api/rooms/${hash.get('room')}`);
+  const film = [room?.movie, ...await read('/api/movies') ?? []].find(movie => movie?.status === 'ready' && movie.renditions?.length);
+  if (film) film.bitrate ??= film.probe?.bitrate ?? 8 * film.maxSegmentBytes / film.maxSegmentSeconds;
   if (!film) { $('step').textContent = t('Entrez d’abord dans une séance avec son code, puis rouvrez cette page.', '먼저 초대 코드로 시청방에 들어간 다음 이 페이지를 다시 여세요.', 'Hãy vào một buổi xem bằng mã trước, rồi mở lại trang này.'); return; }
   const media = (file, options) => fetch(`/media/${film.id}/${file}`, options).then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.arrayBuffer(); });
   await run($('run'), [

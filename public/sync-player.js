@@ -68,7 +68,7 @@ export class SyncPlayer {
     this.sync = { minBuffer: 8, lowBuffer: 3, tickMs: 200, startDelay: 1000 };
     this.silenceMs = 1500; this.bufferSeconds = 30; this.reportEveryMs = 200;
     // The element says it has nothing to show. The report decides whether the room must know.
-    this.listen(video, 'waiting', () => { this.waitingAt = video.currentTime; if (this.state?.phase === 'playing' && this.serverTime() >= this.state.startsAt) this.report(); });
+    this.listen(video, 'waiting', () => { this.waitingAt = video.currentTime; this.speed = null; if (this.state?.phase === 'playing' && this.serverTime() >= this.state.startsAt) this.report(); });
     for (const event of ['playing', 'emptied']) this.listen(video, event, () => { this.waitingAt = null; });
     this.listen(video, 'canplay', () => {
       this.recovering = false;
@@ -461,6 +461,8 @@ export class SyncPlayer {
     if (this.video.paused) this.pendingPauses++; else this.pendingPlays++;
   }
   pauseLocal() {
+    // Whatever stops the element now has its own way to start it again.
+    this.holdUntil = null;
     this.internalUntil = performance.now() + INTERNAL_EVENT_MS;
     if (!this.video.paused) { this.pendingPauses++; this.video.pause(); }
     if (this.video.playbackRate !== 1) this.video.playbackRate = 1;
@@ -695,7 +697,7 @@ export class SyncPlayer {
       activated: this.activated, scheduled: this.scheduled, rate: this.video.playbackRate,
       rateWorks: this.rateWorks, bufferedUntil: bufferEnd(this.video), holding: this.holding(),
     });
-    if (action.pause) { this.holdUntil = null; this.pauseLocal(); }
+    if (action.pause) this.pauseLocal();
     if (action.hold) this.hold(action.hold);
     if (action.seekTo !== undefined) this.seekLocal(action.seekTo);
     if (action.scheduleStart) {
@@ -714,21 +716,22 @@ export class SyncPlayer {
     const keep = this.subtitleChoice < 0 ? null : shownSubtitleTrack(Array.from(this.video.textTracks), this.subtitleChoice);
     if (keep) reviveSubtitleCues(keep, this.video.currentTime);
   }
-  // Measured once per séance, the first time a correction lasts long enough to tell. A seek, a
-  // stall or a new speed starts the measure again.
+  // Measured over each correction long enough to tell. A seek, a stall or a new speed starts
+  // the measure again. The verdict, once bad, holds for the séance.
   checkSpeed() {
     const { video } = this, now = performance.now(), rate = video.playbackRate;
     if (!this.rateWorks) return;
-    if (rate === 1 || video.paused || video.seeking || video.readyState < 3 || this.speed?.rate !== rate) {
-      this.speed = rate === 1 || video.paused ? null : { rate, at: now, from: video.currentTime };
-      return;
-    }
+    if (rate === 1 || video.paused) { this.speed = null; return; }
+    if (video.seeking || video.readyState < 3 || this.waitingAt !== null || this.speed?.rate !== rate) { this.speed = { rate, at: now, from: video.currentTime }; return; }
     const elapsed = now - this.speed.at;
     if (elapsed < SPEED_CHECK_MS) return;
     const progress = (video.currentTime - this.speed.from) / (elapsed / 1000);
-    this.rateWorks = speedObeyed(rate, progress);
-    this.emit('speed', { asked: rate, got: Math.round(progress * 1000) / 1000, works: this.rateWorks });
-    this.speed = null;
+    const obeyed = speedObeyed(rate, progress);
+    // One bad measure can be a hiccup too short to be seen here. Two in a row are the device.
+    this.deafMeasures = obeyed ? 0 : (this.deafMeasures ?? 0) + 1;
+    this.rateWorks = this.deafMeasures < 2;
+    if (!obeyed || this.speedTold === undefined) this.emit('speed', { asked: rate, got: Math.round(progress * 1000) / 1000, works: this.rateWorks });
+    this.speedTold = true; this.speed = null;
     if (!this.rateWorks) video.playbackRate = 1;
   }
   // A pause nobody hears of: the element stands still until the room has caught up.
