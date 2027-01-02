@@ -40,6 +40,9 @@ const ENTRY_IDLE_MS = 120_000;
 const FORECAST_MS = 2000, MAP_RETRY_MS = 15_000;
 // How long ago this page was at the end of its film for a stop of the room to be its doing.
 const LEAN_MS = 2500;
+// Stops somebody asked for, or that say nothing of the film in hand. After an outage, a shortage
+// reads `stale-report` or `resume`.
+const ASKED_FOR = ['play', 'pause', 'seek', 'join', 'leave', 'load', 'end'];
 
 export class Clock {
   constructor() { this.samples = []; }
@@ -448,7 +451,7 @@ export class SyncPlayer {
     if (previousPhase !== message.state.phase) this.phaseAt = performance.now();
     // The room has just stopped, and this page has nothing left: it is for want of its film.
     // A whole segment can land between the room's decision and its message: what counts is before.
-    if (previousPhase === 'playing' && this.state.phase === 'buffering') { this.short = ['low-buffer', 'not-ready'].includes(this.state.cause) && performance.now() - this.leanAt < LEAN_MS; this.forecastAt = -Infinity; this.foresee(); }
+    if (previousPhase === 'playing' && this.state.phase === 'buffering') { this.short = !ASKED_FOR.includes(this.state.cause) && performance.now() - this.leanAt < LEAN_MS; this.forecastAt = -Infinity; this.foresee(); }
     else if (this.state.phase !== 'buffering' || this.lastEpoch !== this.state.epoch) this.short = this.gathering = false;
     // Vue serveur telle que reçue ; la télémétrie la déduplique elle-même.
     this.emit('state', { phase: message.state.phase, epoch: message.state.epoch,
