@@ -198,7 +198,13 @@ export class Reserve {
   recall(entry) {
     entry.reading = true;
     entry.promise = this.disk.get(fileName(entry.frag)).then(data => { Object.assign(entry, { data, reading: false }); this.trim(); return entry; },
-      error => { entry.reading = false; if (this.entries.get(entry.frag.url) === entry) this.entries.delete(entry.frag.url); throw error; });
+      error => {
+        entry.reading = false;
+        // One that cannot be read back says the same of all the others.
+        for (const [url, other] of this.entries) if (other.onDisk && !other.data && !other.reading) this.entries.delete(url);
+        this.refill();
+        throw error;
+      });
     entry.promise.catch(() => {});
     return entry.promise;
   }

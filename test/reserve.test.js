@@ -221,6 +221,10 @@ test('a disk that fills up or cannot be read back leaves the reserve in memory',
   broken.disk.unreadable = true;
   const entry = broken.reserve.take(broken.list[20]);
   await assert.rejects(entry.promise);
+  // All of it is as good as lost, and comes again from the network.
+  await broken.settle();
+  assert.ok(broken.asked.filter(url => url === 'main0_22').length > 1);
+  assert.ok([21, 22].every(sn => broken.reserve.entries.get(broken.list[sn].url)?.data));
   // The loader then asks the network, as for anything it does not hold.
   assert.equal(broken.reserve.take(broken.list[20]), null);
   broken.disk.broken = true; broken.state.position = 80; await broken.settle();
