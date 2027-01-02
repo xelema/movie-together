@@ -73,9 +73,12 @@ async function openViewer(browser, { relay, room, cookie, name, init, arrive = t
   await context.addInitScript(probe, SAMPLE_MS);
   if (init) await context.addInitScript(init);
   const page = await context.newPage();
-  const viewer = { name, context, page, relay, errors: [], requests: [] };
+  const viewer = { name, context, page, relay, errors: [], requests: [], loading: new Set() };
   page.on('pageerror', error => viewer.errors.push(error.message));
   page.on('request', request => { const file = /\/media\/[^/]+\/([^?]+)/.exec(request.url())?.[1]; if (file) viewer.requests.push({ at: Date.now(), file }); });
+  // What is on its way right now.
+  page.on('request', request => { if (/\/media\/[^/]+\/segment_/.test(request.url())) viewer.loading.add(request); });
+  for (const end of ['requestfinished', 'requestfailed']) page.on(end, request => viewer.loading.delete(request));
   const inPage = (fn, arg) => page.evaluate(fn, arg);
   Object.assign(viewer, {
     enter: async () => {

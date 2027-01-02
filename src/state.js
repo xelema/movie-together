@@ -2,7 +2,7 @@
 // film is. One file, replaced whole, readable by the server alone. It never holds a token: a
 // session is known by the fingerprint of its cookie, useless to whoever reads the file.
 import { createHash } from 'node:crypto';
-import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const VERSION = 1;
@@ -12,8 +12,9 @@ const SETTLE_MS = 200;
 const PLAYING_MS = 5000;
 export const fingerprint = text => createHash('sha256').update(text).digest('hex');
 
-export function createState(root, { collect, playing, now = Date.now } = {}) {
-  const file = path.join(root, 'state.json');
+export function createState(root, { collect, playing, probes, now = Date.now } = {}) {
+  const file = path.join(root, 'state.json'), old = path.join(root, 'rooms.json');
+  let known = null;
   let timer = null, sealed = false, warned = false, written = null;
 
   const write = () => {
@@ -26,6 +27,8 @@ export function createState(root, { collect, playing, now = Date.now } = {}) {
       chmodSync(`${file}.tmp`, 0o600);
       renameSync(`${file}.tmp`, file);
       written = now(); warned = false;
+      const rooms = probes && JSON.stringify(probes());
+      if (rooms && rooms !== known) { writeFileSync(`${old}.tmp`, rooms, { mode: 0o600 }); renameSync(`${old}.tmp`, old); known = rooms; }
       return true;
     } catch (error) {
       // A full disk costs the memory of a restart, never the film under way.
@@ -52,9 +55,8 @@ export function readState(root) {
   } catch { return null; }
 }
 
-// The probe rooms used to have a file of their own. It goes once they are in the new one, and not
-// before: kept, they would be restored a second time.
-export const forgetOldRooms = root => rmSync(path.join(root, 'rooms.json'), { force: true });
+// The probe rooms used to have a file of their own. It is kept up to date for a server that would
+// be put back to an older version, which reads nothing else, and read here only without the new one.
 export function oldProbeRooms(root) {
   const file = path.join(root, 'rooms.json');
   try { const rooms = JSON.parse(readFileSync(file, 'utf8')); return Array.isArray(rooms) ? rooms.filter(room => room?.probe) : []; }

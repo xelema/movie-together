@@ -178,18 +178,36 @@ test('a seat that expires after the room went on without it pauses nobody', asyn
   assert.equal(engine.phase, 'playing'); assert.equal(engine.wantsPlay, true);
 });
 
+test('a page that comes back after its seat expired, alone, finds the film where it was', async t => {
+  const bed = await bench(t), { engine, open } = bed, a = await open('alice', { seat: 'a' });
+  a.fields = { coverUntil: 900 };
+  await start(bed, a);
+  await wait(400);
+  const left = engine.positionAt();
+  clearInterval(a.reporter); a.terminate();
+  await until(() => !engine.members.size, 'the seat expires');
+  assert.ok(Math.abs(engine.position - left) < 0.3, `${engine.position} against ${left}`);
+  const back = await open('alice', { seat: 'a', at: (left + 0.5).toFixed(2) });
+  assert.equal(back.welcome.resumed, false);
+  assert.ok(Math.abs(engine.position - left - 0.5) < 0.02, `${engine.position}`);
+});
+
 test('[F21] a replaced socket that talks and then closes changes nothing', async t => {
   const bed = await bench(t), { engine, open, lines } = bed;
   const a = await open('alice', { seat: 'a' }), b = await open('bob', { seat: 'b' });
   await start(bed, a, b);
   clearInterval(b.reporter);
   // The old socket is still open on the server, as after a change of network.
+  const serverSide = [...bed.room.clients].find(client => client.memberId === b.id);
   const old = b, back = (await open('bob', { seat: 'b' })).live();
   assert.deepEqual([back.id, back.welcome.resumed], [old.id, true]);
   const { epoch } = engine, members = [...engine.members.keys()];
   // Whatever was still on its way: a report, a pause, a goodbye.
   const late = () => { try { old.say({ type: 'report', epoch, sequence: 999_999, position: 0, bufferedUntil: 0, ready: false }); old.command('pause'); old.say({ type: 'identify', name: 'Ghost' }); } catch { } };
   late(); old.close(1000);
+  // The server ends the old one at once: what had already arrived by then is read all the same.
+  serverSide.emit('message', Buffer.from(JSON.stringify({ type: 'command', command: 'pause', epoch })), false);
+  serverSide.emit('message', Buffer.from(JSON.stringify({ type: 'identify', name: 'Ghost' })), false);
   await wait(300);
   assert.equal(engine.epoch, epoch); assert.equal(engine.phase, 'playing'); assert.equal(engine.wantsPlay, true);
   assert.deepEqual([...engine.members.keys()], members);

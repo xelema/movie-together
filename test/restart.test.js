@@ -158,14 +158,21 @@ test('a sign-out is not undone by a restart, and a broken file is started withou
   assert.equal((await (await broken.start()).call('/healthz')).status, 200);
 });
 
-test('the probe rooms of the old file move to the new one, once', async t => {
+test('the probe rooms of the old file move to the new one, and stay readable by an older server', async t => {
   const bed = await bench(t), old = path.join(bed.dataDir, 'rooms.json');
   await writeFile(old, JSON.stringify([{ code: 'probe-room', movieId: MOVIE, probe: true, webcam: true, languages: ['fr', 'vi'] }]));
   const run = await bed.start();
   assert.deepEqual(run.hub.list().map(({ code, probe, languages }) => [code, probe, languages]), [['probe-room', true, ['fr', 'vi']]]);
-  await assert.rejects(stat(old), { code: 'ENOENT' });
+  const kept = async () => JSON.parse(await readFile(old, 'utf8')).map(({ code, movieId, probe, webcam, languages }) => [code, movieId, probe, webcam, languages]);
+  assert.deepEqual(await kept(), [['probe-room', MOVIE, true, true, ['fr', 'vi']]]);
   await run.stop();
-  assert.deepEqual((await bed.start()).hub.list().map(room => room.code), ['probe-room']);
+  const next = await bed.start();
+  assert.deepEqual(next.hub.list().map(room => room.code), ['probe-room']);
+  // Closed, it comes back from neither.
+  next.hub.remove(next.hub.list()[0].id);
+  await next.stop();
+  assert.deepEqual(await kept(), []);
+  assert.deepEqual((await bed.start()).hub.list(), []);
 });
 
 test('a slow download does not hold the stop until its end', async t => {
