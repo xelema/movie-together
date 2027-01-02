@@ -907,6 +907,12 @@ test('a voice prise is exclusive to one speaker and orphan permissions stay mute
       await host.locator('#voice-mic').click({ timeout: 5_000 });
       await expect(host.locator('#voice-mic')).not.toHaveAttribute('data-state', 'listening', { timeout: 3_000 });
     }).toPass({ timeout: 30_000 });
+    // Le surtitre s'efface 8 s après son arrivée (RESULT_MS) : sa place se prend dans la page,
+    // pendant qu'il est affiché, et non après des étapes qu'une machine lente étire au-delà.
+    const resultBox = await host.locator('#voice-result').evaluate(el => new Promise(resolve => {
+      const look = () => !el.hidden && el.textContent === '엔딩 크레딧에서 만나요.' ? resolve(el.getBoundingClientRect().toJSON()) : setTimeout(look, 20);
+      look();
+    }));
     // À l'arrêt chaque barre relâche sa hauteur inline : aucune traînée de
     // pixels ne survit au-dessus ou en dessous du spectrogramme replié.
     await expect.poll(() => host.locator('#voice-mic .voice-bar')
@@ -923,9 +929,7 @@ test('a voice prise is exclusive to one speaker and orphan permissions stay mute
     // puis blanc une fois le résultat affiché.
     await expect(host.locator('#voice-mic .voice-icon')).toBeVisible();
     await expect(host.locator('#voice-mic .voice-spectrogram')).toBeHidden();
-    await expect(host.locator('#voice-result')).toBeVisible();
     await expect(host.locator('#voice-result')).toHaveText('엔딩 크레딧에서 만나요.');
-    const resultBox = await host.locator('#voice-result').boundingBox();
     await expect(guest.locator('#voice-result')).toHaveText('엔딩 크레딧에서 만나요.');
     // Le surtitre reprend la typographie des sous-titres (.color-captions,
     // video::cue) sans plaque sombre ni préfixe : seul le cyan le distingue.
