@@ -52,8 +52,8 @@ export class Reserve {
     now = () => performance.now(), onArrival, current = () => null, position = () => this.anchors.main?.start ?? this.anchors.audio?.start ?? 0,
     segmentBytes = 0, spent = () => 0, spare = () => {} }) {
     Object.assign(this, { fragments, fetch, budget, ahead, behind, parallel, maxParallel, now, onArrival, current, position, spent, spare });
-    // The last segment of each track that hls.js received, whoever downloaded it.
-    this.delivered = {};
+    // The segments hls.js received, whoever downloaded them, for the track it plays now.
+    this.delivered = { main: new Set(), audio: new Set() };
     this.entries = new Map();
     this.anchors = {};
     this.heaviest = { main: segmentBytes, audio: 0 };
@@ -96,18 +96,20 @@ export class Reserve {
       if (![null, anchor.level].includes(this.current(type))) return end;
       let cursor = end;
       let i = list.findIndex(frag => frag.start + frag.duration > end + 0.1);
-      for (; i >= 0 && i < list.length && list[i].start <= cursor + 0.1 && (ready(this.entries.get(list[i].url)) || this.has(list[i], anchor)); i++) cursor = list[i].start + list[i].duration;
+      for (; i >= 0 && i < list.length && list[i].start <= cursor + 0.1 && (ready(this.entries.get(list[i].url)) || this.handedOver(list[i], anchor)); i++) cursor = list[i].start + list[i].duration;
       until = Math.min(until, cursor);
     }
     return until === Infinity ? end : until;
   }
 
-  has({ url, sn }, anchor) { return sn < anchor.sn || (sn === anchor.sn && this.delivered[anchor.type] === url); }
+  handedOver({ url, sn }, anchor) { return sn <= anchor.sn && this.delivered[anchor.type].has(url); }
 
   // hls.js wants this fragment now: what the reserve holds of it (ready or still downloading),
   // or null when hls.js must fetch it itself. It stays in the window: the viewer may come back.
   take(frag) {
     if (!reserved(frag)) return null;
+    // Another language: hls.js throws away what it had of the last one.
+    if (this.anchors[frag.type]?.level !== frag.level) this.delivered[frag.type].clear();
     this.anchors[frag.type] = frag;
     const entry = this.entries.get(frag.url) ?? null;
     if (!entry) { this.misses++; this.trim(); return null; }
@@ -315,7 +317,7 @@ export function reserveLoader(Base, reserve, onTake) {
         this.served = null;
         Object.assign(this.stats.loading, ready.timing);
         this.stats.loaded = this.stats.total = ready.bytes;
-        reserve.delivered[frag.type] = frag.url;
+        reserve.delivered[frag.type].add(frag.url);
         // A copy: hls.js empties the buffer it is given.
         const data = ready.data.slice(0);
         reserve.handed(ready);
@@ -335,7 +337,7 @@ export function reserveLoader(Base, reserve, onTake) {
       this.release = done;
       super.load(context, config, { ...callbacks, onSuccess: (response, ...rest) => {
         if (response?.data?.byteLength) reserve.keep(context.frag, response.data.slice(0));
-        reserve.delivered[context.frag.type] = context.frag.url;
+        reserve.delivered[context.frag.type].add(context.frag.url);
         done(); return callbacks.onSuccess?.(response, ...rest);
       }, onError: wrap('onError'), onTimeout: wrap('onTimeout'), onAbort: wrap('onAbort') });
     }
