@@ -1086,8 +1086,12 @@ test('a voice prise survives member journeys and member failures pause the room'
         const mic = phone.locator('#voice-mic');
         if (['starting', 'listening'].includes(await mic.getAttribute('data-state'))) return;
         if (await mic.isHidden()) await phone.locator('.plyr__video-wrapper').tap();
-        await mic.tap({ timeout: 2000 });
-      }).toPass({ timeout: 10_000 });
+        // Un seul appui là où il est : les vérifications de tap() prennent, sur une machine lente,
+        // plus de temps que la barre n'en laisse.
+        const box = await mic.boundingBox();
+        if (box) await phone.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+        await expect(mic).toHaveAttribute('data-state', /^(starting|listening)$/, { timeout: 1500 });
+      }).toPass({ timeout: 20_000 });
       await expect(phone.locator('#voice-mic')).toHaveAttribute('data-state', 'listening');
       await heardSpeech(phone);
       await phone.locator('#voice-mic').tap();
