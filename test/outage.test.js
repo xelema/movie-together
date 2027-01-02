@@ -208,6 +208,32 @@ test('a film nobody is left to watch stops, and comes back where its viewer stop
   assert.ok(Math.abs(other.room.position - last) < 0.3);
 });
 
+test('once the seats have expired too, the film waits where its viewers were, not where the clock went', () => {
+  const evening = () => {
+    const bed = setup(); bed.play(); bed.run(20);
+    const left = bed.room.positionAt();
+    for (const id of ['a', 'b']) bed.report(id, { coverUntil: left + 300 });
+    for (const id of ['a', 'b']) bed.lose(id);
+    bed.run(110); bed.room.leave('b'); bed.room.leave('a');
+    return { bed, left };
+  };
+  const { bed, left } = evening();
+  assert.deepEqual([bed.room.phase, bed.room.wantsPlay], ['paused', false]);
+  assert.ok(Math.abs(bed.room.position - left) < 0.3, `${bed.room.position} against ${left}`);
+  // A page that watched on with what it had says where it is.
+  const on = evening(); on.bed.room.join('a2', { v2: true, at: on.left + 60 });
+  assert.ok(Math.abs(on.bed.room.position - on.left - 60) < 0.01);
+  // Never beyond where the film can have gone, and only for the first one back.
+  const far = evening(); far.bed.room.join('a2', { v2: true, at: 900 });
+  assert.ok(far.bed.room.position < far.left + 111);
+  const { position } = far.bed.room; far.bed.room.join('b2', { v2: true, at: 3 });
+  assert.equal(far.bed.room.position, position);
+  // Somebody was still there: the film is where they left it.
+  const stayed = setup(); stayed.play(); stayed.lose('b'); stayed.run(30); stayed.room.leave('b'); stayed.room.leave('a');
+  const there = stayed.room.position; stayed.room.join('b2', { v2: true, at: 3 });
+  assert.equal(stayed.room.position, there);
+});
+
 test('a start that reached a member late is caught up by it, not asked again', () => {
   const bed = setup(); bed.command('a', 'play');
   bed.people.b.fields = { ackStartsAt: null }; bed.run(3);

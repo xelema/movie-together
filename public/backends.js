@@ -3,7 +3,7 @@
 // Each owns track enumeration, track selection, fatal-error recovery and the
 // media-PTS anchor (timelineOffset) that maps séance positions onto media time.
 import { HLS_EVENTS, hlsErrorPayload, hlsEventPayload } from './hls-events.js';
-import { INACTIVITY_MS, Reserve, reserveBudget, reserveLoader } from './reserve.js';
+import { INACTIVITY_MS, Reserve, fetchBytes, reserveBudget, reserveLoader } from './reserve.js';
 import { isTv } from './device.js';
 import { SideTracks, sideLoader } from './side-tracks.js';
 import { openDisk } from './disk-store.js';
@@ -197,7 +197,9 @@ export class HlsJsBackend {
     const memory = globalThis.navigator?.deviceMemory, tv = isTv();
     const budget = off ? 0 : reserveBudget(memory, isMobileDevice(), tv);
     const maxParallel = tv || memory < 2 ? 1 : 2;
-    this.reserve = Loader && budget ? new Reserve({ budget, position: () => video.currentTime, segmentBytes: segmentBytes ?? 0, spent: () => this.side?.bytes ?? 0, current: type => type === 'audio' && this.hls.audioTrack >= 0 ? this.hls.audioTrack : null, parallel: maxParallel, maxParallel, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
+    // Another language may have been downloaded already: no network is needed for it.
+    const fetch = (url, signal) => { const held = this.side?.take(url); return held ? Promise.resolve(held) : fetchBytes(url, signal); };
+    this.reserve = Loader && budget ? new Reserve({ budget, fetch, spare: (frag, data) => this.side?.give(frag, data), position: () => video.currentTime, segmentBytes: segmentBytes ?? 0, spent: () => this.side?.bytes ?? 0, current: type => type === 'audio' && this.hls.audioTrack >= 0 ? this.hls.audioTrack : null, parallel: maxParallel, maxParallel, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
       (type === 'main' ? this.hls.levels : this.hls.audioTracks)?.[level]?.details?.fragments }) : null;
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
       if (frag.type === 'main') emit('reserve', { sn: frag.sn, hit: entry ? (entry.data ? 'ready' : 'pending') : 'miss',

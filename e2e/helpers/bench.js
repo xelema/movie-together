@@ -80,9 +80,12 @@ async function openViewer(browser, { relay, room, cookie, name, init, arrive = t
   await context.addInitScript(probe, SAMPLE_MS);
   if (init) await context.addInitScript(init);
   const page = await context.newPage();
-  const viewer = { name, context, page, relay, close, errors: [], requests: [] };
+  const viewer = { name, context, page, relay, close, errors: [], requests: [], loading: new Set() };
   page.on('pageerror', error => viewer.errors.push(error.message));
   page.on('request', request => { const file = /\/media\/[^/]+\/([^?]+)/.exec(request.url())?.[1]; if (file) viewer.requests.push({ at: Date.now(), file }); });
+  // What is on its way right now.
+  page.on('request', request => { if (/\/media\/[^/]+\/segment_/.test(request.url())) viewer.loading.add(request); });
+  for (const end of ['requestfinished', 'requestfailed']) page.on(end, request => viewer.loading.delete(request));
   const inPage = (fn, arg) => page.evaluate(fn, arg);
   Object.assign(viewer, {
     enter: async () => {
@@ -133,7 +136,7 @@ export const test = base.extend({
   // `evening({ film, names, play })`: a server, a room and its viewers, playing.
   evening: async ({ browser }, use) => {
     const open = [];
-    await use(async ({ film: name = 'long', names = ['A', 'B'], room: options, server: serverOptions, play = true, position = 0, ahead = 20, init } = {}) => {
+    await use(async ({ film: name = 'long', names = ['A', 'B'], room: options, server: serverOptions, play = true, position = 0, ahead = 20, init, onDisk } = {}) => {
       const movie = await film(name);
       const server = await startServer(serverOptions);
       open.push(() => server.stop());
@@ -143,7 +146,7 @@ export const test = base.extend({
         const relay = await startRelay(server.port);
         open.push(() => relay.close());
         if (more.link) relay.link(more.link);
-        const viewer = await openViewer(browser, { relay, room: bench.room, name: viewerName, cookie: await server.guest(bench.room.code), init, ...more });
+        const viewer = await openViewer(browser, { relay, room: bench.room, name: viewerName, cookie: await server.guest(bench.room.code), init, onDisk, ...more });
         open.push(() => viewer.close());
         bench.viewers.push(viewer);
         return viewer;

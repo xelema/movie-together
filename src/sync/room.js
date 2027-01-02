@@ -52,6 +52,9 @@ export class Room {
     this.stuck = [];
     // The film stopped with nobody connected: it starts again where its next viewer left it.
     this.abandoned = false;
+    // Every seat expired with nobody watching: how far the film had gone on for nobody, and where
+    // the last of its viewers was seen.
+    this.deserted = null; this.lastSeen = null;
     // Until when the viewers of a room restored after a restart are waited for.
     this.patientUntil = null;
   }
@@ -219,7 +222,8 @@ export class Room {
 
   // `v2`: a page that knows how to come back to its seat and to catch up by itself.
   // `from`: where the page it replaces had left the film, for a viewer that was alone.
-  join(id, { v2 = false, from = null } = {}) {
+  // `at`: where its picture is, for a page whose seat expired with everybody gone.
+  join(id, { v2 = false, from = null, at = null } = {}) {
     const alone = from !== null && !this.watched();
     // A page that catches up by itself stops nobody by arriving: it counts once it is in step.
     // Before the film, or in a room nobody watches, it is waited for like anybody.
@@ -227,9 +231,12 @@ export class Room {
     if (this.members.has(id)) throw new Error('Participant already joined');
     this.members.set(id, { sequence: -1, report: null, v2, connected: true, catching: late, steadyAt: null, switchingAt: null, lastPosition: null, heardAt: this.now(), returning: false, astray: late });
     if (late) return { snapshot: this.snapshot(), changed: true };
+    const reached = this.deserted;
+    this.deserted = this.lastSeen = null;
     this.abandoned = false;
     this.freeze('join', [{ id, waiting: true, reason: 'join', blockers: [], failure: null }]);
-    if (alone) this.position = Math.min(this.position, from);
+    if (reached !== null && Number.isFinite(at) && at >= 0) this.position = Math.min(reached, at);
+    else if (alone) this.position = Math.min(this.position, from);
     return { snapshot: this.snapshot(), changed: true };
   }
 
@@ -247,10 +254,11 @@ export class Room {
     const position = member.astray || others ? null : Number.isFinite(at) ? at : this.abandoned ? member.lastPosition : null;
     if (position !== null && (this.abandoned || (alone && this.phase === 'playing' && this.positionAt() - position > IN_STEP))) {
       this.freeze('resume');
-      this.position = Math.max(0, Math.min(this.position, position));
+      this.position = Math.max(0, Math.min(this.deserted ?? this.position, position));
       member.returning = false;
     }
     this.abandoned = false;
+    this.deserted = this.lastSeen = null;
   }
   watched() { return [...this.members.values()].some(member => member.connected); }
 
@@ -281,12 +289,21 @@ export class Room {
   // the others still holds, so no freeze either; a start it was holding back
   // can go ahead.
   leave(id, { superseded = false } = {}) {
-    this.requireMember(id);
+    const { connected, astray, lastPosition } = this.requireMember(id);
     this.members.delete(id);
     if (superseded) { this.tick(); return { snapshot: this.snapshot(), changed: true }; }
     // A disconnect always stops playback; resuming is an explicit group action.
     this.wantsPlay = false;
     this.freeze('leave');
+    // Gone without a word, and nobody left: the film went on for nobody since it was last heard.
+    // It waits where the furthest of its viewers was.
+    if (!connected && !this.watched()) {
+      const seen = [...this.members.values(), { astray, lastPosition }].filter(member => !member.astray && Number.isFinite(member.lastPosition)).map(member => member.lastPosition);
+      if (Number.isFinite(this.lastSeen)) seen.push(this.lastSeen);
+      if (!astray && Number.isFinite(lastPosition)) this.lastSeen = Math.max(this.lastSeen ?? 0, lastPosition);
+      this.deserted ??= this.position;
+      if (seen.length) this.position = Math.min(this.position, Math.max(...seen));
+    }
     return { snapshot: this.snapshot(), changed: true };
   }
 
@@ -302,6 +319,7 @@ export class Room {
     this.freeze('load');
     for (const member of this.members.values()) member.failed = false;
     this.abandoned = false;
+    this.deserted = this.lastSeen = null;
     this.duration = duration;
     this.position = 0;
     return { snapshot: this.snapshot(), changed: true };
