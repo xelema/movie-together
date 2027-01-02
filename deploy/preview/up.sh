@@ -65,6 +65,9 @@ install -d -m 700 "$STATE/work"
 install -d -o 1000 -g 1000 -m 755 "$DATA"
 install -d -o 1000 -g 1000 -m 755 "$DATA/uploads" "$DATA/telemetry"
 
+# Les seances et les sessions d'une preview ne survivent pas a son redeploiement.
+rm -f -- "${DATA:?}/state.json"
+
 # --- films de production, en lecture seule -------------------------------------
 lower="/var/lib/docker/volumes/$PROD_DATA_VOLUME/_data"
 install -d -m 755 "$DATA/movies"

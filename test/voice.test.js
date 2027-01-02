@@ -548,7 +548,9 @@ test('an active prise stays out of room state and nothing is persisted', async t
   // The séance journal is metadata only: no transcript, no translation.
   await journal.flush();
   const extra = (await readdir(dataDir)).filter(name => name !== 'movies');
-  assert.deepEqual(extra.sort(), ['telemetry', 'uploads']);
+  assert.deepEqual(extra.sort(), ['state.json', 'telemetry', 'uploads']);
+  const state = await readFile(path.join(dataDir, 'state.json'), 'utf8');
+  assert.equal(state.includes('générique') || state.includes('안녕') || state.includes('utterance'), false);
   const serverLog = await readFile(path.join(dataDir, 'telemetry', 'state-room-server.ndjson'), 'utf8');
   assert.equal(serverLog.includes('générique'), false);
   assert.equal(serverLog.includes('안녕'), false);

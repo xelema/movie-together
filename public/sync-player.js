@@ -75,7 +75,7 @@ export class SyncPlayer {
     this.waitingAt = null; this.stallAt = null;
     this.rateWorks = true; this.holdUntil = null;
     // A clock measured on a new connection takes over once it is as good as the one in use.
-    this.nextClock = null; this.bootId = null; this.protocol = 1;
+    this.nextClock = null; this.bootId = null; this.protocol = 1; this.restarted = false; this.heldState = null;
     this.aim = null; this.asked = null; this.switchingUntil = 0;
     this.retries = 0; this.listeners = []; this.observers = [];
     // Defaults until the room publishes its sync policy in welcome.
@@ -362,7 +362,11 @@ export class SyncPlayer {
       this.emit('message');
       if (message.type === 'pong') {
         (this.nextClock ?? this.clock).sample(message.sentAt, performance.now(), message.serverNow);
-        if (this.nextClock?.ready) { this.clock = this.nextClock; this.nextClock = null; }
+        if (this.nextClock?.ready) {
+          this.clock = this.nextClock; this.nextClock = null;
+          // The first state of a server that restarted waited for the clock it is written in.
+          if (this.heldState) { const held = this.heldState; this.heldState = null; this.receiveState(held); }
+        }
       }
       if (message.type === 'voice') this.onVoice?.(message);
       if (message.type === 'webcam') this.onWebcam?.(message);
@@ -371,83 +375,89 @@ export class SyncPlayer {
         // another identity, the old link leads nowhere.
         if (this.memberId !== undefined) this.onWebcam?.(message.resumed ? { type: 'webcam', action: 'resumed' } : null);
         this.memberId = message.id;
-        // Another run of the server: its clock started over, the old one means nothing.
-        if (this.bootId && message.bootId !== this.bootId && this.nextClock) { this.clock = this.nextClock; this.nextClock = null; }
+        // Another run of the server: its clock started over. What the room says next is read on
+        // it, and until it is measured the film goes on, on the old state and the old clock.
+        this.restarted = this.bootId !== null && message.bootId !== this.bootId;
         this.bootId = message.bootId ?? null; this.protocol = message.protocol ?? 1;
         this.applySync(message.sync);
       }
       if (message.type === 'error') this.onStatus(message.error);
       if (message.type === 'state') {
-        const previousPhase = this.state?.phase;
-        this.state = message.state; this.lost = false;
-        if (previousPhase !== message.state.phase) this.phaseAt = performance.now();
-        // Vue serveur telle que reçue ; la télémétrie la déduplique elle-même.
-        this.emit('state', { phase: message.state.phase, epoch: message.state.epoch,
-          pos: message.state.position, startsAt: message.state.startsAt, dur: message.state.duration,
-          members: message.members?.map(member => ({ ...member, self: member.id === this.memberId || undefined })) });
-        if (previousPhase !== undefined && previousPhase !== message.state.phase)
-          this.emit('phase', { from: previousPhase, to: message.state.phase });
-        if (message.sync) this.applySync(message.sync);
-        // A paused room does not need to hold the screen awake.
-        if (this.activated && message.state.phase !== 'paused') this.acquireWakeLock(); else this.releaseWakeLock();
-        if (message.movie !== undefined && (message.movie?.id !== this.movie?.id || message.movie?.generation !== this.movie?.generation)) this.load(message.movie);
-        if (this.lastEpoch !== this.state.epoch) { clearTimeout(this.startTimer); this.startTimer = null; this.scheduled = null; this.aim = null; this.asked = null; this.lastEpoch = this.state.epoch; }
-        this.reconcile();
-        // A gesture that went on while its first seek was in flight sends where it settled.
-        if (!this.seekTimer) this.flushSeek();
-        if (this.scheduled === this.state.startsAt) this.report();
-        this.onState(message, this);
+        if (this.restarted && this.nextClock) this.heldState = message;
+        else this.receiveState(message);
       }
       // A hidden tab has its timers held back, to one a minute in Chrome: messages are not, so
       // they carry what the timers should have sent. Without the ping, the clock runs empty and
       // the member is no longer ready.
       if (document.hidden && performance.now() - (this.sentAt ?? 0) > HIDDEN_EVERY_MS) { this.sentAt = performance.now(); this.report(); this.ping(); }
     };
-    ws.onclose = event => {
-      if (this.disposed || this.ws !== ws) return;
-      this.emit('ws', { ev: 'close', to: 3, code: event.code, reason: event.reason || undefined,
-        retries: this.retries || undefined, ms: Math.round(performance.now() - connectAt) });
-      this.onVoice?.(null);
-      if ([1000, 1008].includes(event.code)) this.onWebcam?.(null);
-      clearInterval(this.initialPings); this.nextClock = null; this.lost = true;
-      clearTimeout(this.seekTimer); this.seekTimer = null; this.seekWanted = undefined;
-      const full = event.code === 4001, over = full || [1000, 1008].includes(event.code);
-      if ([1000, 1008].includes(event.code)) this.failure = 'Room fermée ou session expirée.';
-      // A connection that drops says nothing of the film: what the room was doing and its clock
-      // are kept, and coasting() tells whether the picture may go on.
-      if (over || !this.coasting) { this.pauseLocal(); clearTimeout(this.startTimer); this.startTimer = null; }
-      if (over) this.state = null;
-      if (over || !this.coasting) this.onStatus([1000, 1008].includes(event.code) ? 'Room fermée ou session expirée.'
-        : full ? 'Séance complète. Nouvelle tentative automatique.' : 'Connexion perdue. Séance en pause, reconnexion…');
-      // Most drops are blips: the first retry comes almost at once, then 2, 4, 8 s and so on so a down
-      // server is not hammered. A full séance retries at a steady pace instead, so a freed seat is taken
-      // without a reload.
-      if (this.disposed || [1000, 1008].includes(event.code)) return;
-      const retry = () => {
-        // Playing on what it holds, this page has no time to lose.
-        const delay = full ? 15_000 : this.retries ? Math.min(1000 * 2 ** this.retries, this.coasting ? 4000 : 30_000) : 250;
-        if (!full) this.retries++;
-        this.retry = setTimeout(() => this.connect(), delay);
-      };
-      // A restart forgets sessions and rooms: the refused upgrade reads as a plain drop,
-      // so after two failed opens the room itself says whether a retry can ever succeed.
-      this.failedOpens = opened || full ? 0 : (this.failedOpens ?? 0) + 1;
-      if (this.failedOpens < 2) { retry(); return; }
-      // On a dead network this question may never be answered, and no retry is armed meanwhile.
-      const question = new AbortController(), timer = setTimeout(() => question.abort(), CONNECT_MAX_MS);
-      fetch(`/api/rooms/${this.roomId}`, { signal: question.signal }).then(response => [401, 404].includes(response.status), () => false).then(gone => {
-        clearTimeout(timer);
-        if (this.disposed || this.ws !== ws) return;
-        if (!gone) { retry(); return; }
-        this.failure = 'Room fermée ou session expirée.';
-        this.onStatus(this.failure);
-      });
-    };
+    ws.onclose = event => this.onClose(event, ws, connectAt, opened);
     ws.onerror = () => {
       if (this.disposed || this.ws !== ws) return;
       this.emit('ws', { ev: 'error', to: this.ws?.readyState, ms: Math.round(performance.now() - connectAt) });
       if (!this.coasting) this.onStatus('Connexion à la room impossible. Vérifier l’invitation.');
     };
+  }
+  receiveState(message) {
+    const previousPhase = this.state?.phase;
+    this.state = message.state; this.lost = false;
+    if (previousPhase !== message.state.phase) this.phaseAt = performance.now();
+    // Vue serveur telle que reçue ; la télémétrie la déduplique elle-même.
+    this.emit('state', { phase: message.state.phase, epoch: message.state.epoch,
+      pos: message.state.position, startsAt: message.state.startsAt, dur: message.state.duration,
+      members: message.members?.map(member => ({ ...member, self: member.id === this.memberId || undefined })) });
+    if (previousPhase !== undefined && previousPhase !== message.state.phase)
+      this.emit('phase', { from: previousPhase, to: message.state.phase });
+    if (message.sync) this.applySync(message.sync);
+    // A paused room does not need to hold the screen awake.
+    if (this.activated && message.state.phase !== 'paused') this.acquireWakeLock(); else this.releaseWakeLock();
+    if (message.movie !== undefined && (message.movie?.id !== this.movie?.id || message.movie?.generation !== this.movie?.generation)) this.load(message.movie);
+    if (this.lastEpoch !== this.state.epoch) { clearTimeout(this.startTimer); this.startTimer = null; this.scheduled = null; this.aim = null; this.asked = null; this.lastEpoch = this.state.epoch; }
+    this.reconcile();
+    // A gesture that went on while its first seek was in flight sends where it settled.
+    if (!this.seekTimer) this.flushSeek();
+    if (this.scheduled === this.state.startsAt) this.report();
+    this.onState(message, this);
+  }
+  onClose(event, ws, connectAt, opened) {
+    if (this.disposed || this.ws !== ws) return;
+    this.emit('ws', { ev: 'close', to: 3, code: event.code, reason: event.reason || undefined,
+      retries: this.retries || undefined, ms: Math.round(performance.now() - connectAt) });
+    this.onVoice?.(null);
+    if ([1000, 1008].includes(event.code)) this.onWebcam?.(null);
+    clearInterval(this.initialPings); this.nextClock = null; this.heldState = null; this.lost = true;
+    clearTimeout(this.seekTimer); this.seekTimer = null; this.seekWanted = undefined;
+    const full = event.code === 4001, over = full || [1000, 1008].includes(event.code);
+    if ([1000, 1008].includes(event.code)) this.failure = 'Room fermée ou session expirée.';
+    // A connection that drops says nothing of the film: what the room was doing and its clock
+    // are kept, and coasting() tells whether the picture may go on.
+    if (over || !this.coasting) { this.pauseLocal(); clearTimeout(this.startTimer); this.startTimer = null; }
+    if (over) this.state = null;
+    if (over || !this.coasting) this.onStatus([1000, 1008].includes(event.code) ? 'Room fermée ou session expirée.'
+      : full ? 'Séance complète. Nouvelle tentative automatique.' : 'Connexion perdue. Séance en pause, reconnexion…');
+    // Most drops are blips: the first retry comes almost at once, then 2, 4, 8 s and so on so a down
+    // server is not hammered. A full séance retries at a steady pace instead, so a freed seat is taken
+    // without a reload.
+    if (this.disposed || [1000, 1008].includes(event.code)) return;
+    const retry = () => {
+      // Playing on what it holds, this page has no time to lose.
+      const delay = full ? 15_000 : this.retries ? Math.min(1000 * 2 ** this.retries, this.coasting ? 4000 : 30_000) : 250;
+      if (!full) this.retries++;
+      this.retry = setTimeout(() => this.connect(), delay);
+    };
+    // A restart forgets sessions and rooms: the refused upgrade reads as a plain drop,
+    // so after two failed opens the room itself says whether a retry can ever succeed.
+    this.failedOpens = opened || full ? 0 : (this.failedOpens ?? 0) + 1;
+    if (this.failedOpens < 2) { retry(); return; }
+    // On a dead network this question may never be answered, and no retry is armed meanwhile.
+    const question = new AbortController(), timer = setTimeout(() => question.abort(), CONNECT_MAX_MS);
+    fetch(`/api/rooms/${this.roomId}`, { signal: question.signal }).then(response => [401, 404].includes(response.status), () => false).then(gone => {
+      clearTimeout(timer);
+      if (this.disposed || this.ws !== ws) return;
+      if (!gone) { retry(); return; }
+      this.failure = 'Room fermée ou session expirée.';
+      this.onStatus(this.failure);
+    });
   }
   // Loads the film of a room this member has not joined yet. `room` is what
   // GET /api/rooms/:id answered and `rtt` how long it took.
@@ -903,6 +913,8 @@ export class SyncPlayer {
     // yet. Reported as drift, that pause froze the room, and the seek then carried
     // an epoch the room had just left: refused, the click was lost.
     if (this.seekTimer) return;
+    // The room of a restarted server is not known yet: what is said of the old one means nothing.
+    if (this.restarted && this.nextClock) return;
     // A socket that is not draining (a network frozen for a few seconds) would
     // queue reports that are stale on arrival and land as one burst: skip until
     // it drains, the next tick reports the situation as it is then. A backlog

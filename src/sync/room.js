@@ -52,6 +52,40 @@ export class Room {
     this.stuck = [];
     // The film stopped with nobody connected: it starts again where its next viewer left it.
     this.abandoned = false;
+    // Until when the viewers of a room restored after a restart are waited for.
+    this.patientUntil = null;
+  }
+
+  // Everything another run of the server needs to go on with this film. Times on the server's
+  // clock mean nothing to it: what is kept is how long ago.
+  save() {
+    const time = this.now();
+    return { epoch: this.epoch, phase: this.phase, position: this.positionAt(time), wantsPlay: this.wantsPlay, duration: this.duration,
+      members: [...this.members].filter(([, member]) => member.v2).map(([id, { catching, lastPosition, report }]) => ({ id, catching, lastPosition,
+        report: report && { ready: report.ready, position: report.position, bufferedUntil: report.bufferedUntil, coverUntil: report.coverUntil, rtt: report.rtt, age: time - report.receivedAt } })) };
+  }
+
+  // `downtime`: how long the server was away, in milliseconds. Its viewers played on with what
+  // they held, so the film is where it would be. Everybody is away for now, covered by what they
+  // last said: coming back to a room that never stopped is no event. After a longer absence, or
+  // for a room that was waiting, they are waited for, `patience` at most.
+  restore(saved, { downtime, patience = 15_000, playOn = 30_000 }) {
+    const time = this.now();
+    Object.assign(this, { epoch: saved.epoch, duration: saved.duration, wantsPlay: saved.wantsPlay, cause: 'restart' });
+    for (const { id, catching, lastPosition, report } of saved.members) {
+      this.join(id, { v2: true });
+      Object.assign(this.members.get(id), { connected: false, catching: !!catching, lastPosition,
+        report: report && { bufferedStart: null, ackStartsAt: null, blockers: null, failure: null, ...report, receivedAt: time - report.age - downtime } });
+    }
+    this.epoch = saved.epoch;
+    const went = saved.phase === 'playing' && downtime < playOn;
+    this.position = Math.min(this.duration ?? Infinity, saved.position + (went ? downtime / 1000 : 0));
+    if (went) { this.phase = 'playing'; this.startsAt = time; this.ackBy = Infinity; return; }
+    for (const member of this.members.values()) member.report = null;
+    this.phase = this.wantsPlay ? 'buffering' : 'paused';
+    this.startsAt = null;
+    this.stuck = [...this.members.keys()].map(id => ({ id }));
+    this.patientUntil = time + patience;
   }
 
   snapshot() {
@@ -351,6 +385,7 @@ export class Room {
       this.freeze('end');
       return this.outcome(mark);
     }
+    if (this.patientUntil !== null && time >= this.patientUntil) { this.patientUntil = null; this.stuck = []; }
     // Somebody gone silent while the room waits holds nobody back, unless it was waiting for them.
     if (this.phase !== 'playing') {
       for (const [id, member] of this.members) if (member.v2 && !member.catching && this.silent(member, time) && !this.stuck.some(other => other.id === id)) this.letCatchUp(member);

@@ -84,17 +84,17 @@ test('probe rooms persist across restarts, accept telemetry and stay open', { ti
 
   await first.instance.close();
 
-  // Second boot: the probe room is recreated under the same code, the plain one is gone.
+  // Second boot: both rooms are back under their code, and under the identity they had.
   const second = await boot();
   const relisted = await (await second.request('/api/rooms', { cookie: second.cookie })).json();
-  assert.deepEqual(relisted.map(room => room.code), ['avant-premiere']);
-  assert.equal((await second.request('/api/join', { method: 'POST', body: { code: 'seance-normale' } })).status, 404);
+  assert.deepEqual(relisted.map(room => room.code).sort(), ['avant-premiere', 'seance-normale']);
+  assert.equal((await second.request('/api/join', { method: 'POST', body: { code: 'seance-normale' } })).status, 200);
   const rejoined = await second.request('/api/join', { method: 'POST', body: { code: 'avant-premiere' } });
   assert.equal(rejoined.status, 200);
 
   const roomId = (await rejoined.json()).id;
   assert.equal((await second.request(`/api/rooms/${roomId}`, { cookie: second.cookie, method: 'DELETE' })).status, 200);
-  assert.deepEqual(JSON.parse(await readFile(path.join(dataDir, 'rooms.json'), 'utf8')), []);
+  assert.deepEqual(JSON.parse(await readFile(path.join(dataDir, 'state.json'), 'utf8')).rooms.map(room => room.code), ['seance-normale']);
   // Member journals survive the restart untouched next to the server journals.
   const kept = await readdir(path.join(dataDir, 'telemetry'));
   assert.ok(kept.includes(`avant-premiere-${memberId}.ndjson`));

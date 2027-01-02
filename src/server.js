@@ -9,7 +9,7 @@ let origin = process.env.APP_ORIGIN;
 if (!origin || (process.env.PORT && origin.startsWith('http://localhost:'))) {
   origin = `http://localhost:${port}`;
 }
-// Before the application: it restores the probe rooms with the durations it finds.
+// Before the application: it restores the séances, and its films must be known by then.
 const store = createStore(process.env.DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url)));
 await refreshStaleProbes(store);
 await measureDurations(store);
