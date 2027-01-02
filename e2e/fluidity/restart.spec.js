@@ -3,15 +3,15 @@ import { describe, expect, measure, playing, sleep, test, total } from '../helpe
 // Lot 6b: the server stops and starts again during the film.
 for (const [name, orderly] of [['déploiement', true], ['plantage', false]]) {
   test(`[F29] ${name} of 3 s with a slow download under way: the film again, without a code, a reload or a click`, async ({ evening }) => {
-    const bench = await evening({ ahead: 40 }), { server, viewers: [a, b] } = bench;
+    // One viewer's link is hardly faster than the film: it is in the middle of a segment all along.
+    const bench = await evening({ names: ['A'], play: false }), { server, viewers: [a] } = bench, b = await bench.join('B', { link: { rtt: 100, mbit: 5 } });
+    for (const viewer of bench.viewers) await viewer.page.waitForFunction(() => window.player?.activated && window.player.state, null, { timeout: 60_000 });
+    await a.command('play');
     const ids = [(await a.state()).memberId, (await b.state()).memberId];
     for (const viewer of bench.viewers) await viewer.page.evaluate(() => { window.sameDocument = true; });
-    // One viewer is in the middle of a segment when the server goes.
-    b.relay.link({ rtt: 100, mbit: 2 });
-    await b.command('seek', 200); await sleep(1500);
-    b.relay.link({ rtt: 100, mbit: 6 });
     expect(await playing(bench.viewers, { timeout: 60_000 })).not.toBeNull();
-    await sleep(6000);
+    await sleep(15_000);
+    expect(b.loading.size, 'a segment on its way').toBeGreaterThan(0);
     const from = Date.now(), film = (await a.last()).time;
     await server.stop({ orderly });
     const stopped = Date.now() - from;
