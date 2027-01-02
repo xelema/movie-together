@@ -143,7 +143,7 @@ export class Room {
     const reason = !waiting ? null : !report ? 'no-report' : !fresh ? 'stale-report'
       : !report.ready ? 'not-ready' : !buffered ? 'low-buffer' : 'misaligned';
     // Seconds of buffer ahead of the shared position vs what the room requires.
-    return { waiting, ...(member.catching ? { catching: true } : {}), reason, blockers: report?.blockers ?? [], failure: report?.failure ?? null,
+    return { waiting, ...(member.catching ? { catching: true } : {}), ...(member.failed ? { failed: true } : {}), reason, blockers: report?.blockers ?? [], failure: report?.failure ?? null,
       buffered: report ? report.bufferedUntil - position : 0,
       needed: this.required(position, reserve) - position };
   }
@@ -183,8 +183,12 @@ export class Room {
   // `from`: where the page it replaces had left the film, for a viewer that was alone.
   join(id, { v2 = false, from = null } = {}) {
     const alone = from !== null && !this.watched();
+    // A page that catches up by itself stops nobody by arriving: it counts once it is in step.
+    // Before the film, or in a room nobody watches, it is waited for like anybody.
+    const late = v2 && this.phase !== 'paused' && this.watched();
     if (this.members.has(id)) throw new Error('Participant already joined');
-    this.members.set(id, { sequence: -1, report: null, v2, connected: true, catching: false, steadyAt: null, switchingAt: null, lastPosition: null, heardAt: this.now(), returning: false });
+    this.members.set(id, { sequence: -1, report: null, v2, connected: true, catching: late, steadyAt: null, switchingAt: null, lastPosition: null, heardAt: this.now(), returning: false });
+    if (late) return { snapshot: this.snapshot(), changed: true };
     this.abandoned = false;
     this.freeze('join', [{ id, waiting: true, reason: 'join', blockers: [], failure: null }]);
     if (alone) this.position = Math.min(this.position, from);
@@ -255,6 +259,7 @@ export class Room {
     if (!Number.isFinite(duration) || duration <= 0) throw new RangeError('Invalid duration');
     this.wantsPlay = false;
     this.freeze('load');
+    for (const member of this.members.values()) member.failed = false;
     this.abandoned = false;
     this.duration = duration;
     this.position = 0;
@@ -316,6 +321,8 @@ export class Room {
     }
     member.sequence = sequence;
     member.lastPosition = position;
+    // Outlives the report: a pause wipes those, and mends no film.
+    member.failed = failure !== null;
     // A number per change: each one has its own five seconds.
     if (!switching) member.switchingAt = null;
     else if (member.switching !== switching || member.switchingAt === null) member.switchingAt = this.now();
@@ -323,6 +330,11 @@ export class Room {
     member.report = { position, bufferedUntil, bufferedStart, coverUntil, ready, ackStartsAt, receivedAt: this.now(),
       rtt: Number.isFinite(rtt) && rtt >= 0 ? rtt : null,
       blockers: blockers?.map(cleanText) ?? null, failure: failure === null ? null : cleanText(failure) };
+    // What no wait will mend: a film this member can no longer play, or a sound its viewer has
+    // not allowed yet. Nobody stays stopped for that.
+    if (failure !== null || blockers?.includes('sound')) this.letCatchUp(member);
+    // An older page does not catch up by itself: mended, it counts at once.
+    else if (!member.v2) member.catching = false;
     // Back from a silence and not in step yet (a phone that was locked, a film moved meanwhile):
     // it catches up, as long as somebody else is there to watch.
     if (member.returning && member.v2 && !member.catching && this.phase === 'playing' && !ready &&

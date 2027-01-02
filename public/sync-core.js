@@ -121,7 +121,7 @@ export const speedObeyed = (rate, progress) => rate > 1 ? progress >= 1 + (rate 
 // The single readiness bit a member reports: activation, clock, liveness,
 // decode progress and alignment all folded in. `readyBlockers` names each
 // failing gate; the names ride the report so a stuck séance can say why.
-export function readyBlockers({ state, failure, rendererReady, recovering, activated,
+export function readyBlockers({ state, failure, rendererReady, recovering, activated, refused = false,
   clockReady, hidden, online, silent, coasting = false, seeking, readyState, stalled = false, stalledFor = Infinity,
   ahead = 0, lowBuffer = Infinity, switching = false, paused, position, target, serverNow }) {
   const running = state.phase === 'playing' && serverNow > state.startsAt + 700;
@@ -134,6 +134,8 @@ export function readyBlockers({ state, failure, rendererReady, recovering, activ
   if (!rendererReady) blockers.push('renderer');
   if (recovering) blockers.push('recovering');
   if (!activated) blockers.push('activation');
+  // Not loading: a click is missing, and it may never come.
+  if (refused) blockers.push('sound');
   if (!clockReady) blockers.push('clock');
   if (!online && !coasting) blockers.push('offline');
   if (silent && !coasting) blockers.push('silent');

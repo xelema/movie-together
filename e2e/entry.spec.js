@@ -3,8 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { WebSocket } from 'ws';
 import { webglProbe } from '../scripts/color-capability.js';
 
-// Joining freezes the séance for everyone. The film therefore loads behind the name
-// dialog, and these tests watch the other member: a scripted one, always ready, whose
+// Joining used to freeze the séance for everyone, and must not any more. The film still loads
+// behind the name dialog, and these tests watch the other member: a scripted one, always ready, whose
 // socket says when the séance stops.
 test.setTimeout(120_000);
 
@@ -139,8 +139,8 @@ test('a late arrival waits for its film, not the séance', async ({ browser }) =
   release();
   await expect.poll(() => member.members.length, { timeout: 15_000 }).toBe(2);
   await expect.poll(() => moving(page), { timeout: 15_000 }).toBe(true);
-  // One stop, for the arrival itself.
-  expect(member.phases).toEqual(['buffering', 'playing']);
+  // The arrival catches up with the film: nobody stops for it.
+  expect(member.phases).toEqual([]);
   expect(member.members.map(({ name }) => name)).toContain('Alex');
   await context.close();
 });
@@ -202,7 +202,7 @@ test('a refused sound asks for its click before the séance stops', async ({ bro
   await page.locator('#allow-sound').click();
   await expect.poll(() => member.members.length, { timeout: 15_000 }).toBe(2);
   await expect.poll(() => moving(page), { timeout: 15_000 }).toBe(true);
-  expect(member.phases).toEqual(['buffering', 'playing']);
+  expect(member.phases).toEqual([]);
   await context.close();
   expect(errors).toEqual([]);
 });

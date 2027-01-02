@@ -226,3 +226,42 @@ test('an older page in the same room keeps its rules', () => {
   bed.run(4);
   assert.equal(bed.room.phase, 'buffering'); assert.equal(bed.room.cause, 'stale-report');
 });
+
+test('somebody arriving during the film stops nobody, and counts once in step', () => {
+  const bed = setup(['a']); bed.play(); const { epoch } = bed.room;
+  bed.people.c = { sequence: 0, live: true, fields: { ready: false, blockers: ['activation', 'data'] }, at: () => 0 };
+  const names = ['c'], step = seconds => { for (let i = 0; i < seconds * 5; i++) { bed.run(0.2); for (const id of names) bed.report(id); } };
+  bed.room.join('c', { v2: true });
+  step(8);
+  assert.deepEqual([bed.room.phase, bed.room.epoch, !!bed.room.memberStatus('c').catching], ['playing', epoch, true]);
+  Object.assign(bed.people.c, { at: undefined, fields: {} });
+  step(3);
+  assert.equal(!!bed.room.memberStatus('c').catching, false);
+  // Before the film, everybody is waited for.
+  const early = setup(['a']); early.room.join('c', { v2: true }); early.people.c = { sequence: 0, fields: { ready: false, blockers: ['data'] } };
+  early.command('a', 'play');
+  for (let i = 0; i < 15; i++) { early.run(0.2); early.report('c'); }
+  assert.equal(early.room.phase, 'buffering');
+});
+
+test('a film that cannot be played, or a sound not allowed, holds nobody', () => {
+  for (const fields of [{ ready: false, failure: 'Lecture impossible sur cet appareil.', blockers: ['failure'] }, { ready: false, blockers: ['activation', 'sound'] }]) {
+    const during = setup(); during.play(); const { epoch } = during.room;
+    during.people.b.fields = fields; during.run(5);
+    assert.deepEqual([during.room.phase, during.room.epoch], ['playing', epoch]);
+    // A pause mends nothing: said broken again after each one, the others were told of it each time.
+    during.command('a', 'pause');
+    assert.equal(!!during.room.memberStatus('b').failed, fields.failure !== undefined);
+    // At the start of the evening too.
+    const before = setup(); before.people.b.fields = fields; before.run(1);
+    before.command('a', 'play'); before.run(2);
+    assert.equal(before.room.phase, 'playing');
+    assert.equal(!!before.room.memberStatus('b').failed, fields.failure !== undefined);
+    // Mended, it catches up and counts again.
+    before.people.b.fields = {}; before.run(3);
+    assert.equal(!!before.room.memberStatus('b').catching, false);
+    // With nobody else to watch, the room does wait.
+    const alone = setup(['b']); alone.people.b.fields = fields; alone.command('b', 'play'); alone.run(2);
+    assert.equal(alone.room.phase, 'buffering');
+  }
+});
