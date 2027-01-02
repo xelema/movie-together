@@ -82,10 +82,24 @@ test('one file that keeps failing while others arrive is told from a lost networ
   load('broken');
   const mine = () => requests.filter(request => request !== other)[requests.length - 1 - (other ? 1 : 0)];
   let other = null;
-  for (let i = 0; i < 12; i++) { mine().end(500); tick(4000); }
+  for (let i = 0; i < 12; i++) { mine().end(0); tick(4000); }
   assert.equal(watch.trouble, 'retrying');
   load('fine'); other = requests[requests.length - 1];
   other.headers(); other.end(200, 10);
+  assert.equal(watch.trouble, 'stuck');
+});
+
+test('a file the server answers with an error, or that fails while the reserve fills, is told apart too', t => {
+  const answered = bench(t);
+  answered.load('broken');
+  for (let i = 0; i < 9; i++) { answered.last().end(500); answered.tick(4000); }
+  assert.equal(answered.watch.trouble, 'retrying');
+  answered.last().end(500);
+  assert.equal(answered.watch.trouble, 'stuck');
+  const watch = new LoadWatch(), loader = {};
+  for (let i = 1; i <= 12; i++) watch.retry(loader, { url: 'x' }, i);
+  assert.equal(watch.trouble, 'retrying');
+  watch.arrived();
   assert.equal(watch.trouble, 'stuck');
 });
 

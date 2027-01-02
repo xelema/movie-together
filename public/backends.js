@@ -52,7 +52,11 @@ export const patientLoader = (Base, watch = {}) => class PatientLoader extends B
     super.load(context, { ...config, loadPolicy: { ...config.loadPolicy, errorRetry, timeoutRetry } },
       { ...callbacks, onSuccess: settled('onSuccess'), onError: settled('onError') });
   }
-  retry(config) { super.retry(config); watch.retry?.(this, this.context, this.stats.retry); }
+  retry(config) {
+    const status = this.loader?.status;
+    super.retry(config);
+    watch.retry?.(this, this.context, this.stats.retry, status);
+  }
   // A 35 MB segment on a slow link is long, not stuck: only silence counts.
   arm() { clearTimeout(this.requestTimeout); this.requestTimeout = setTimeout(() => this.loadtimeout(), INACTIVITY_MS); }
   loadprogress(event) { super.loadprogress(event); this.arm(); }
@@ -62,23 +66,27 @@ export const patientLoader = (Base, watch = {}) => class PatientLoader extends B
   destroy() { watch.settle?.(this, false); super.destroy(); }
 };
 
-// What the patient loads still wait for. A file that keeps failing while others arrive is not
-// a lost network, and is worth a plainer message.
+// What the patient loads still wait for. A file that keeps failing while others arrive, or
+// that the server answers with an error, is not a lost network, and is worth a plainer message.
 const STUCK_TRIES = 10;
+// The proxy answers these for a server that is down or restarting.
+const GATEWAY_ERRORS = [502, 503, 504];
 export class LoadWatch {
   constructor(onRetry) { this.failing = new Map(); this.onRetry = onRetry; }
-  retry(loader, context, tries) {
-    const entry = this.failing.get(loader) ?? { othersArrived: false };
-    this.failing.set(loader, Object.assign(entry, { tries }));
+  retry(loader, context, tries, status = 0) {
+    const entry = this.failing.get(loader) ?? { reachable: false };
+    this.failing.set(loader, Object.assign(entry, { tries, reachable: entry.reachable || (status > 0 && !GATEWAY_ERRORS.includes(status)) }));
     this.onRetry?.(context, tries);
   }
   settle(loader, success) {
     this.failing.delete(loader);
-    if (success) for (const entry of this.failing.values()) entry.othersArrived = true;
+    if (success) this.arrived();
   }
+  // Another file came through, by this loader or by the reserve.
+  arrived() { for (const entry of this.failing.values()) entry.reachable = true; }
   get trouble() {
     if (!this.failing.size) return null;
-    return [...this.failing.values()].some(entry => entry.othersArrived && entry.tries >= STUCK_TRIES) ? 'stuck' : 'retrying';
+    return [...this.failing.values()].some(entry => entry.reachable && entry.tries >= STUCK_TRIES) ? 'stuck' : 'retrying';
   }
 }
 
@@ -182,7 +190,7 @@ export class HlsJsBackend {
     const Loader = window.Hls.DefaultConfig?.loader && patientLoader(window.Hls.DefaultConfig.loader, this.loads);
     const off = (() => { try { return localStorage.movieReserve === 'off'; } catch { return false; } })();
     const budget = off ? 0 : reserveBudget(globalThis.navigator?.deviceMemory, isMobileDevice());
-    this.reserve = Loader && budget ? new Reserve({ budget, ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
+    this.reserve = Loader && budget ? new Reserve({ budget, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
       (type === 'main' ? this.hls.levels : this.hls.audioTracks)?.[level]?.details?.fragments }) : null;
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
       if (frag.type === 'main') emit('reserve', { sn: frag.sn, hit: entry ? (entry.data ? 'ready' : 'pending') : 'miss',
@@ -270,7 +278,8 @@ export class HlsJsBackend {
   // one file keeps failing although others arrive.
   get trouble() { return this.loads.trouble; }
   applyChoices(audio, subtitles) {
-    // `audioTrack` empties the sound at once, `nextAudioTrack` once the new language has arrived.
+    // `audioTrack` empties the sound at once. `nextAudioTrack` keeps the segment being heard and
+    // drops what follows it, which leaves the new language the time to arrive.
     if (this.hls.audioTracks[audio] && this.hls.audioTrack !== audio) this.hls[this.video.readyState >= 2 ? 'nextAudioTrack' : 'audioTrack'] = audio;
     if (subtitles < 0 || this.hls.subtitleTracks[subtitles]) {
       if (this.hls.subtitleTrack !== subtitles) this.hls.subtitleTrack = subtitles;

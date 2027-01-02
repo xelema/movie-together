@@ -11,7 +11,9 @@ on:
 
 permissions:
   contents: read
+  # Relancer un workflow, et savoir si la PR d'une preview est toujours ouverte.
   actions: write
+  pull-requests: read
 
 concurrency:
   group: deferred
@@ -33,18 +35,17 @@ jobs:
           waiting=("$pending"/*)
           if [ "${#waiting[@]}" = 0 ]; then echo "rien en attente"; exit 0; fi
           state=$(docker exec -i movie-together-app-1 node --input-type=module - < deploy/guard.mjs) || state=free
-          echo "production : $state"
-          case "$state" in busy*) echo "un film est encore en cours"; exit 0 ;; esac
+          if [ "$state" = busy ]; then echo "production encore occupee"; exit 0; fi
           for file in "${waiting[@]}"; do
             name=$(basename "$file") value=$(head -1 "$file")
-            case "$value" in ''|*[!0-9a-f]*) echo "valeur inattendue pour $name"; rm -f -- "$file"; continue ;; esac
+            case "$value" in ''|*[!0-9a-f]*) echo "valeur inattendue pour $name"; bash deploy/guard.sh drop "$name"; continue ;; esac
             case "$name" in
+              # La note reste : le deploiement relance verifie qu'elle le nomme encore, puis l'efface.
               deploy) gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main -f sha="$value" -f force=false ;;
               preview-*)
-                if [ "$(gh pr view "$value" --repo "$GITHUB_REPOSITORY" --json state --jq .state)" = OPEN ]; then
-                  gh workflow run preview.yml --repo "$GITHUB_REPOSITORY" --ref main -f pr="$value"
-                fi ;;
+                open=$(gh pr view "$value" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
+                if [ "$open" = OPEN ]; then gh workflow run preview.yml --repo "$GITHUB_REPOSITORY" --ref main -f pr="$value"; fi
+                bash deploy/guard.sh drop "$name" ;;
             esac
-            rm -f -- "$file"
             echo "relance : $name"
           done

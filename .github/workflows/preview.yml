@@ -129,7 +129,11 @@ jobs:
       - name: Un film est-il en cours en production ?
         id: guard
         if: steps.relevance.outputs.relevant == 'true'
-        run: bash deploy/guard.sh "preview-$PR_NUMBER" "$PR_NUMBER"
+        run: |
+          set -euo pipefail
+          # Une branche plus ancienne que le garde ne l'a pas : sa preview part comme avant.
+          [ -f deploy/guard.sh ] || exit 0
+          bash deploy/guard.sh ask "preview-$PR_NUMBER" "$PR_NUMBER"
 
       # La stack permanente est installee par ce script ; --ensure la laisse telle
       # quelle si elle tourne deja avec un token DuckDNS.
@@ -208,7 +212,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publier l'URL sur la PR
-        if: github.event_name == 'pull_request' && steps.relevance.outputs.relevant == 'true' && steps.guard.outputs.busy != 'true'
+        if: github.event_name != 'schedule' && steps.relevance.outputs.relevant == 'true' && steps.guard.outputs.busy != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -255,6 +259,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo -n bash deploy/preview/down.sh "${{ github.event.pull_request.number }}"
+          if [ -f deploy/guard.sh ]; then bash deploy/guard.sh drop "preview-${{ github.event.pull_request.number }}"; fi
 
   cleanup:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
