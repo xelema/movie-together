@@ -585,7 +585,8 @@ export async function prepareMovie(store, movie, audioIndices, subtitleIndices, 
   const preparedAudio = audio.map(track => ({ ...track, sourceCodec: track.codec, codec: 'aac', channels: track.copy ? track.channels : 2,
     sampleRate: track.copy ? track.sampleRate : 48000, channelLayout: track.copy ? track.channelLayout : 'stereo', converted: !track.copy }));
   await writeMaster(directory, preparedAudio, subtitles, renditions);
-  await writeSegmentMap(directory, { audio, renditions });
+  // Only the forecast needs it: a film without is a film all the same.
+  await writeSegmentMap(directory, { audio, renditions }).catch(error => console.warn(`[movie ${movie.id.slice(0, 8)}] poids des segments non mesurés : ${error.message}`));
   // Surface long GOPs: remuxing cannot create extra keyframes to shorten them.
   const playlist = await readFile(path.join(directory, 'stream_0.m3u8'), 'utf8');
   const durations = [...playlist.matchAll(/#EXTINF:([\d.]+)/g)].map(match => Number(match[1]));

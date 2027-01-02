@@ -118,6 +118,8 @@ export class Reserve {
     if (!reserved(frag)) return null;
     // Another language: hls.js throws away what it had of the last one.
     if (this.anchors[frag.type]?.level !== frag.level) this.delivered[frag.type].clear();
+    // It asks for it: it does not have it any more.
+    this.delivered[frag.type].delete(frag.url);
     this.anchors[frag.type] = frag;
     const entry = this.entries.get(frag.url) ?? null;
     if (!entry) { this.misses++; this.trim(); return null; }

@@ -6,6 +6,7 @@
 const SILENCE_MS = 1000;
 const SLOT_MS = 5000, WINDOW_MS = 180_000;
 const PRUDENT = 0.2;
+const RECENT_MS = 10_000;
 // Below this, a download is mostly the wait for its first byte: the sound of a few seconds on a
 // distant server. It says nothing of what the link does with a picture.
 const SMALL_BYTES = 500_000;
@@ -39,6 +40,13 @@ export class LinkMeter {
   get idleMs() { return this.open.size ? 0 : this.now() - this.idleAt; }
   // What a download under way has already brought.
   partial(url) { return this.open.get(url)?.loaded ?? 0; }
+
+  // What the link does now: over its last seconds of use, whatever it did before.
+  get recent() {
+    let bytes = 0, ms = 0;
+    for (let i = this.slots.length - 1; i >= 0 && ms < RECENT_MS; i--) { bytes += this.slots[i].bytes; ms += this.slots[i].ms; }
+    return ms ? bytes / ms * 1000 : null;
+  }
 
   // Bytes per second the link did at least, four fifths of the time it was in use.
   get rate() {

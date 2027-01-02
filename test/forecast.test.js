@@ -55,6 +55,16 @@ test('the time a distant server takes to answer counts as the link', () => {
   assert.ok(link.rate < 1.2e6, `${link.rate}`);
 });
 
+test('a link that recovered is judged on what it does now when a stopped room asks', () => {
+  const { link, load } = meter();
+  link.start('a');
+  const from = load('a', 100, 125_000);
+  assert.ok(link.recent < 130_000, `${link.recent}`);
+  load('a', 12, 7.5e6, { from });
+  // The prudent value, for the whole film, still remembers.
+  assert.ok(link.rate < 130_000, `${link.rate}`); assert.ok(link.recent > 5e6, `${link.recent}`);
+});
+
 test('small files far away do not make a fast link look slow', () => {
   const { link, load, wait } = meter();
   // Every ten seconds a picture at 12 MB/s, then the sound of three languages, one after the other.

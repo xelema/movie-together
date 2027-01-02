@@ -576,7 +576,7 @@ test('a restarted server is read on its own clock, even if the first connection 
 });
 
 test('the page that ran short gathers film before it is ready again, and no other', t => {
-  for (const [ahead, gathers] of [[4, true], [40, false]]) {
+  for (const [ahead, gathers, cause] of [[4, true, 'low-buffer'], [40, false, 'low-buffer'], [4, false, 'seek']]) {
     const { video, create } = fakeDom(t);
     const { player, sent } = create();
     inStep(player, video, { ahead });
@@ -588,9 +588,9 @@ test('the page that ran short gathers film before it is ready again, and no othe
     player.report();
     // A segment lands before the room is heard: too late, it has stopped.
     lead = 12; video.buffered = { length: 1, start: () => 0, end: () => video.currentTime + lead };
-    deliver(player, { epoch: 5, phase: 'buffering', position: video.currentTime, startsAt: null, duration: 1000, cause: 'low-buffer' });
+    deliver(player, { epoch: 5, phase: 'buffering', position: video.currentTime, startsAt: null, duration: 1000, cause });
     const last = () => { player.forecastAt = -Infinity; player.foresee(); player.report(); return sent.filter(message => message.type === 'report').at(-1); };
-    assert.deepEqual([last().ready, last().blockers], gathers ? [false, ['ahead']] : [true, undefined], `${ahead} s`);
+    assert.deepEqual([last().ready, last().blockers], gathers ? [false, ['ahead']] : [true, undefined], `${ahead} s, ${cause}`);
     assert.equal(last().outlook.state, 'wait');
     if (!gathers) continue;
     // Nothing more comes in, or there is enough: ready.

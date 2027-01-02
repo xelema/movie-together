@@ -329,7 +329,7 @@ export class SyncPlayer {
     const told = this.forecast && this.outlook().minutes;
     const changed = next.state !== this.forecast?.state;
     this.forecast = next;
-    this.gathering = this.short && worthWaiting(input, { lead: backend.coverage(end) - this.video.currentTime, full: backend.full });
+    this.gathering = this.short && worthWaiting({ ...input, rate: backend.meter.recent ?? input.rate }, { lead: backend.coverage(end) - this.video.currentTime, full: backend.full });
     if (changed || told !== this.outlook().minutes) this.emit('forecast', { ...this.outlook(), mbps: Math.round(input.rate * 8 / 1e5) / 10 });
   }
   // The same in minutes, for the others.
@@ -340,7 +340,7 @@ export class SyncPlayer {
   async fetchMap(now) {
     this.mapAt = now + MAP_RETRY_MS;
     const token = this.loadToken;
-    const map = await fetch(`/media/${this.movie.id}/segments.json`).then(response => response.ok ? response.json() : null, () => null);
+    const map = await fetch(`/media/${this.movie.id}/segments.json`).then(response => response.ok ? response.json() : null).catch(() => null);
     if (token === this.loadToken && map?.version === 1) this.map = map;
   }
   // No message comes to say the link is gone: the page is told when it changes.
@@ -448,7 +448,7 @@ export class SyncPlayer {
     if (previousPhase !== message.state.phase) this.phaseAt = performance.now();
     // The room has just stopped, and this page has nothing left: it is for want of its film.
     // A whole segment can land between the room's decision and its message: what counts is before.
-    if (previousPhase === 'playing' && this.state.phase === 'buffering') { this.short = performance.now() - this.leanAt < LEAN_MS; this.forecastAt = -Infinity; this.foresee(); }
+    if (previousPhase === 'playing' && this.state.phase === 'buffering') { this.short = ['low-buffer', 'not-ready'].includes(this.state.cause) && performance.now() - this.leanAt < LEAN_MS; this.forecastAt = -Infinity; this.foresee(); }
     else if (this.state.phase !== 'buffering' || this.lastEpoch !== this.state.epoch) this.short = this.gathering = false;
     // Vue serveur telle que reçue ; la télémétrie la déduplique elle-même.
     this.emit('state', { phase: message.state.phase, epoch: message.state.epoch,
