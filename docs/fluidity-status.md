@@ -4,10 +4,23 @@ Suivi de `docs/fluidity-roadmap.md`. Ce fichier permet de reprendre après une i
 
 ## État
 
-| Lot | État | Critères |
-| --- | --- | --- |
-| 0 | PR en préparation | F01, F02 |
-| 1 à 8 | à faire | |
+| Lot | PR | État | Critères |
+| --- | --- | --- | --- |
+| 0. Outils de mesure | #155 | en production | F01, F02 |
+| 1a. hls.js 1.7.5 | #156 | en production | |
+| 1. Chargements | #157 | en production | F03 à F10 |
+| 6a. Garde de déploiement | #158 | en production | F31 |
+| 2. Fausses alertes | #159 | en production | F11 à F14 |
+| 3. TV LG | #160 | en production | F15 à F17 |
+| 4a. Places | #161 | en cours | F21 |
+| 4b. Coupures | #162 | en cours | F18 à F20, F22 à F25 |
+| 5. Arrivées | | en cours | F26 à F28 |
+| 6b. Redémarrage | | en cours | F29, F30 |
+| 7a. Fenêtre de la réserve | | en cours | F33 |
+| 7b. Réserve sur disque | | en cours | F32, F34, F35 |
+| 8. Prévision | | en cours | F36, F37 |
+
+F38 à F41 (tests unitaires, navigateur, `npm audit`, couleurs) valent pour chaque lot.
 
 ## Décisions
 
@@ -23,6 +36,25 @@ Suivi de `docs/fluidity-roadmap.md`. Ce fichier permet de reprendre après une i
 - **Un gel se mesure sur l'horloge de l'image**, échantillonnée toutes les 100 ms : on
   additionne le temps que le film n'a pas parcouru. Une page trop occupée pour répondre ne
   compte pas comme un gel si son film a avancé.
+- **4 s au plus entre deux essais** d'un chargement, au lieu de 8 : un réseau revenu sert aussitôt.
+- **Les départs se comptent à part** dans le rapport de télémétrie (`departures`) : quelqu'un qui
+  s'en va arrête la salle, et ce n'est pas un gel.
+- **4a et 4b sont fusionnées l'une après l'autre.** Seule, 4a gardait la place d'un onglet fermé
+  sans savoir encore la rendre, et la caméra n'était pas annoncée à nouveau.
+- **Une place qui expire ne met pas toujours en pause.** Pas si la salle continuait déjà sans la
+  personne, ni si elle regarde dans un autre onglet.
+- **Après un redémarrage, la salle est restaurée en lecture** si elle jouait et si l'arrêt a duré
+  moins de 30 s : les lecteurs ont continué sur ce qu'ils avaient.
+- **Les autres langues sont gardées d'avance dès le lot 4b**, et non au lot 7 : F22 en dépend.
+- **F15 compte les vidéos qui ont une source** : la page contient un lecteur d'aperçu vide.
+- **`video-dynamic-range` compte aussi** pour décider du chemin des couleurs, en plus de la question
+  posée au décodeur.
+- **Le disque n'est pas utilisé sur une TV** tant que son autotest ne le justifie pas
+  (`localStorage.movieDisk = 'on'`).
+- **La prévision compte un silence de plus d'une seconde comme une coupure**, pas comme un débit :
+  sinon une minute de Wi-Fi perdu annoncerait un film impossible.
+- **La prévision de chacun est montrée aux autres** : celui qui lance est rarement celui dont la
+  connexion est lente.
 
 ## Écarts avec la fiche
 
@@ -41,10 +73,35 @@ Suivi de `docs/fluidity-roadmap.md`. Ce fichier permet de reprendre après une i
 
 Base : commit `d01256f`, film de 3 Mbit/s, deux spectateurs, banc de cette branche.
 
+Avant, puis après. « Sans réserve » et « avec » parlent du film chargé d'avance.
+
+| Situation | Avant | Après |
+| --- | --- | --- |
+| Film refusé 120 s | lecteur mort, page à recharger | aucun gel avec réserve, reprise en 4,5 s sans |
+| Film muet 60 s, sans réserve | gel de 14,7 s, reprise 0,7 s après | reprise 0,7 s après |
+| Réseau muet 2 s | gels de 0,9 et 0,5 s | aucun gel |
+| Réseau muet 10 s | gels de 9,8 et 8,3 s | aucun gel |
+| Réseau muet 30 s, hors ligne ou websocket coupée (2, 10, 30 s) | arrêt jusqu'à un clic | aucun gel |
+| Réseau muet 60 s | arrêt jusqu'à un clic | aucun gel |
+| 8 s d'avance, coupure de 20 s | arrêt jusqu'à un clic | un gel à 7,1 s, reprise seule 2,8 s après le retour |
+| Dix changements de langue à 260 ms | 10 gels de 0,7 à 1,4 s | aucun |
+| Premiers sous-titres, Firefox | gel de 0,7 s chez l'autre | aucun |
+
 ## Points bloqués
 
 Aucun.
 
 ## À faire par le propriétaire
 
-Rien pour l'instant.
+- **Caddy.** Ajouter `stream_close_delay 5h` dans le bloc `reverse_proxy` de Movie Together
+  (`deploy/Caddyfile`), puis recharger Caddy. Sans cela, chaque rechargement du proxy pour un autre
+  site coupe les websockets des séances. Le proxy est partagé, rien n'y a été changé.
+- **Autotest sur la TV.** Ouvrir une séance sur la TV, puis « Tester cet appareil » dans les
+  réglages du lecteur. Trois minutes, les résultats rejoignent le journal de la séance.
+- **Un film entier à deux avec la TV**, en coupant son Wi-Fi 20 s au milieu.
+
+## Repéré, non corrigé
+
+- Un trou de 4,5 s ouvert au milieu du tampon par le navigateur n'est jamais rempli par hls.js, et la
+  salle attend. Vu une fois, hors de tout critère.
+- Deux caméras allumées au même instant peuvent demander plusieurs négociations.
