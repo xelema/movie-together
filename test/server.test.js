@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, readFile, readdir, mkdir, writeFile, utimes } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -212,8 +213,13 @@ test('authenticated upload, original video and audio, private rooms and access c
   assert.equal((await request(`/api/movies/${movie.id}/subtitles?label=x&name=evil.exe`, { cookie, method: 'POST',
     headers: { 'Content-Type': 'text/plain' }, body: smi })).status, 400);
   assert.match(await (await request(`/media/${movie.id}/master.m3u8`, { cookie })).text(), /TYPE=SUBTITLES/);
-  // Re-preparing without a selection repeats the current one and keeps added subtitles.
+  // Re-preparing without a selection repeats the current one and keeps added subtitles. What it
+  // leaves to erase takes a while: the film is free all the same as soon as it is ready.
+  for (let count = 0; count < 300; count++) await mkdir(path.join(instance.store.directory(movie.id), randomUUID()));
   assert.equal((await request(`/api/movies/${movie.id}/prepare`, { cookie, method: 'POST', body: {} })).status, 202);
+  while (instance.store.movies.get(movie.id).status === 'processing') await new Promise(setImmediate);
+  // Refused for what it asks, not because something still runs.
+  assert.equal((await request(`/api/movies/${movie.id}/subtitles/${randomUUID()}`, { cookie, method: 'DELETE' })).status, 404);
   for (let count = 0; count < 100; count++) {
     prepared = (await (await request('/api/movies', { cookie })).json())[0];
     if (prepared.status !== 'processing') break;
@@ -221,6 +227,10 @@ test('authenticated upload, original video and audio, private rooms and access c
   }
   assert.equal(prepared.status, 'ready', prepared.error);
   assert.notEqual(prepared.generation, workingGeneration);
+  // The previous one goes soon after.
+  const folders = async () => (await readdir(instance.store.directory(movie.id), { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name);
+  for (let count = 0; count < 200 && (await folders()).length > 1; count++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(await folders(), [prepared.generation]);
   assert.equal(prepared.audio.length, 2);
   assert.equal(prepared.subtitles.length, 2);
   assert.ok(prepared.subtitles.every(track => track.external));
