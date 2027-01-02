@@ -249,6 +249,9 @@ test('a film that cannot be played, or a sound not allowed, holds nobody', () =>
     const during = setup(); during.play(); const { epoch } = during.room;
     during.people.b.fields = fields; during.run(5);
     assert.deepEqual([during.room.phase, during.room.epoch], ['playing', epoch]);
+    // A pause mends nothing: said broken again after each one, the others were told of it each time.
+    during.command('a', 'pause');
+    assert.equal(!!during.room.memberStatus('b').failed, fields.failure !== undefined);
     // At the start of the evening too.
     const before = setup(); before.people.b.fields = fields; before.run(1);
     before.command('a', 'play'); before.run(2);

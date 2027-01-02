@@ -18,7 +18,7 @@ export function createState(root, { collect, playing, now = Date.now } = {}) {
 
   const write = () => {
     clearTimeout(timer); timer = null;
-    if (sealed) return;
+    if (sealed) return false;
     const body = JSON.stringify({ version: VERSION, savedAt: now(), ...collect() });
     try {
       writeFileSync(`${file}.tmp`, body, { mode: 0o600 });
@@ -26,10 +26,12 @@ export function createState(root, { collect, playing, now = Date.now } = {}) {
       chmodSync(`${file}.tmp`, 0o600);
       renameSync(`${file}.tmp`, file);
       written = now(); warned = false;
+      return true;
     } catch (error) {
       // A full disk costs the memory of a restart, never the film under way.
       if (!warned) console.warn(`[state] enregistrement impossible : ${error.message}`);
       warned = true;
+      return false;
     }
   };
   const ticker = setInterval(() => { if (playing?.() && now() - (written ?? 0) >= PLAYING_MS) write(); }, 1000);
@@ -50,11 +52,11 @@ export function readState(root) {
   } catch { return null; }
 }
 
-// The probe rooms used to have a file of their own. Read once, then gone: kept, they would be
-// restored a second time.
-export function takeOldRooms(root) {
+// The probe rooms used to have a file of their own. It goes once they are in the new one, and not
+// before: kept, they would be restored a second time.
+export const forgetOldRooms = root => rmSync(path.join(root, 'rooms.json'), { force: true });
+export function oldProbeRooms(root) {
   const file = path.join(root, 'rooms.json');
   try { const rooms = JSON.parse(readFileSync(file, 'utf8')); return Array.isArray(rooms) ? rooms.filter(room => room?.probe) : []; }
   catch { return []; }
-  finally { rmSync(file, { force: true }); }
 }

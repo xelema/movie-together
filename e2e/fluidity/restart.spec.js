@@ -12,7 +12,7 @@ for (const [name, orderly] of [['déploiement', true], ['plantage', false]]) {
     b.relay.link({ rtt: 100, mbit: 6 });
     expect(await playing(bench.viewers, { timeout: 60_000 })).not.toBeNull();
     await sleep(6000);
-    const from = Date.now();
+    const from = Date.now(), film = (await a.last()).time;
     await server.stop({ orderly });
     const stopped = Date.now() - from;
     await sleep(3000);
@@ -26,6 +26,8 @@ for (const [name, orderly] of [['déploiement', true], ['plantage', false]]) {
     expect(back).not.toBeNull(); expect(back - up).toBeLessThan(10_000); expect(linked - up).toBeLessThan(10_000);
     expect(await playing(bench.viewers, { timeout: 10_000 })).not.toBeNull();
     expect(total(freezes.a)).toBeLessThan(10); expect(total(freezes.b)).toBeLessThan(10);
+    // The film went on from where it was, for both.
+    for (const viewer of bench.viewers) { const { at, time } = await viewer.last(); expect(Math.abs(time - film - (at - from) / 1000)).toBeLessThan(12); }
     for (const [i, viewer] of bench.viewers.entries()) {
       const state = await viewer.state();
       expect(state.failure).toBeNull(); expect(state.memberId).toBe(ids[i]);
