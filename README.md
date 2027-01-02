@@ -126,7 +126,7 @@ Pour envoyer rapidement le site sur une VM GCP ou OCI, x86_64 ou ARM64 :
 
 `data/movies` contient les originaux, fichiers externes, médias préparés et
 métadonnées. Prévoir leur somme, une marge pour les préparations et les sauvegardes.
-Les sessions et séances sont en mémoire et se ferment au redémarrage.
+Les sessions et séances survivent à un redémarrage (`data/state.json`), et un film en cours continue.
 Utiliser un serveur unique et un disque persistant, sans instances concurrentes
 sur le même répertoire.
 

@@ -142,10 +142,11 @@ raccourcit pas le trajet international. Aucun CDN ni relais payant n'est créé.
 - Planifier des snapshots du disque et vérifier une restauration. Éviter les imports
   pendant la sauvegarde ou arrêter temporairement l'application pour sa cohérence.
   Voir les [snapshots Google Cloud](https://docs.cloud.google.com/compute/docs/disks/create-snapshots).
-- Sauvegarder `.env` séparément dans un emplacement privé. Sessions et rooms en cours
-  disparaissent au redémarrage.
+- Sauvegarder `.env` séparément dans un emplacement privé. `state.json`, dans le dossier des
+  données, garde les sessions et les séances d'un démarrage à l'autre : le supprimer, serveur
+  arrêté, ferme les unes et les autres.
 - Mettre à jour avec `docker compose up -d --build` après récupération du code.
-  Prévenir les participants : cela ferme les rooms.
+  Un film en cours continue si l'arrêt dure moins de 30 s.
 - Depuis un poste Windows, `bash deploy/deploy.sh` (ou `npm run deploy`) envoie
   le code par SSH vers la VM puis reconstruit et redémarre les conteneurs. Le
   `.env` du serveur est conservé, sauf `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
