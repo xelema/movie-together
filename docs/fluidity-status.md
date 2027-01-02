@@ -14,11 +14,11 @@ Suivi de `docs/fluidity-roadmap.md`. Ce fichier permet de reprendre après une i
 | 3. TV LG | #160 | en production | F15 à F17 |
 | 4a. Places | #161 | en production | F21 |
 | 4b. Coupures | #162 | en production | F18 à F20, F22 à F25 |
-| 5. Arrivées | #163 | en cours | F26 à F28 |
-| 6b. Redémarrage | #164 | en cours | F29, F30 |
-| 7a. Fenêtre de la réserve | #165 | en cours | F33 |
-| 7b. Réserve sur disque | #166 | en cours | F32, F34, F35 |
-| 8. Prévision | #167 | en cours | F36, F37 |
+| 5. Arrivées | #163 | en production | F26 à F28 |
+| 6b. Redémarrage | #164 | en production | F29, F30 |
+| 7a. Fenêtre de la réserve | #165 | en production | F33 |
+| 7b. Réserve sur disque | #166 | en production | F32, F34, F35 |
+| 8. Prévision | #167 | en production | F36, F37 |
 
 F38 à F41 (tests unitaires, navigateur, `npm audit`, couleurs) valent pour chaque lot.
 
