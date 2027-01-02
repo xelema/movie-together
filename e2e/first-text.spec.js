@@ -12,7 +12,7 @@ const stubRoom = async page => {
     if (JSON.parse(data).type === 'identify') ws.send(JSON.stringify({ type: 'state', state, movie, members: [], code: 'abcd' }));
   }));
 };
-const HLS = /\/vendor\/hls\.js$/;
+const HLS = /\/vendor\/hls\.js(\?|$)/;
 const visit = page => page.goto(`/#room=${ROOM}`, { waitUntil: 'commit' });
 const enter = async page => {
   await expect(page.locator('#name-dialog')).toBeVisible();
@@ -37,7 +37,7 @@ test('the page shows its text before hls.js, and entering a room waits for it', 
 
 test('a room still opens when hls.js failed before the app started', async ({ page }) => {
   await page.addInitScript(() => {
-    document.addEventListener('error', event => { if (event.target.src?.endsWith('/vendor/hls.js')) console.info('hls.js failed'); }, true);
+    document.addEventListener('error', event => { if (event.target.src?.includes('/vendor/hls.js')) console.info('hls.js failed'); }, true);
     const real = HTMLMediaElement.prototype.canPlayType;
     // Aucun moteur de secours : certains navigateurs lisent le HLS nativement.
     HTMLMediaElement.prototype.canPlayType = function (type) { return /mpegurl/i.test(type) ? '' : real.call(this, type); };
