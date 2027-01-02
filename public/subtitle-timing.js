@@ -85,7 +85,7 @@ export function shiftSummary(cues, original) {
   const mid = sorted.length >> 1;
   const median = sorted.length ? (sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2) : 0;
   const shiftMs = Math.round(median);
-  const uniform = !sorted.length || sorted.at(-1) - sorted[0] <= 1;
+  const uniform = !sorted.length || sorted[sorted.length - 1] - sorted[0] <= 1;
   const editedCues = deltas.filter(delta => Math.abs(delta - shiftMs) > 1).length;
   return { origin: true, shiftMs, uniform, editedCues, cueCount: cues.length, durationsChanged };
 }

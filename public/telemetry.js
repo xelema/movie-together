@@ -6,6 +6,7 @@
 // peut pas interrompre un tick ni traverser un callback du lecteur.
 import { bufferEnd } from './sync-player.js';
 import { sourceBufferState } from './hls-events.js';
+import { isTv, videoCodec } from './device.js';
 
 const FLUSH_MS = 5000;      // cadence d'envoi des lots
 const BATCH = 400;          // taille maximale d'un POST
@@ -71,7 +72,7 @@ export function rafRate(stamps) {
   const list = (stamps ?? []).filter(Number.isFinite);
   if (list.length < 2) return undefined;
   for (let i = 1; i < list.length; i++) if (list[i] - list[i - 1] > 500 || list[i] < list[i - 1]) return undefined;
-  const span = list.at(-1) - list[0];
+  const span = list[list.length - 1] - list[0];
   return span > 0 ? Math.round((list.length - 1) * 10000 / span) / 10 : undefined;
 }
 
@@ -143,8 +144,7 @@ const mediaCaps = async (rendition, bitrate) => {
   const trim = info => info && { supported: !!info.supported, smooth: !!info.smooth, powerEfficient: !!info.powerEfficient };
   const probe = async video => trim(await ag(() => nav().mediaCapabilities?.decodingInfo({ type: 'file', video })));
   const out = {};
-  // Le manifeste nomme aussi le codec audio, et une configuration vidéo n'en accepte qu'un.
-  const codecs = rendition?.codecs?.split(',')[0] || FFMPEG_TO_RFC[rendition?.codec];
+  const codecs = videoCodec(rendition?.codecs) || FFMPEG_TO_RFC[rendition?.codec];
   if (codecs) {
     const video = { contentType: `video/mp4; codecs="${codecs}"`, width: rendition.width, height: rendition.height,
       bitrate: bitrate ?? 4_000_000, framerate: 24 };
@@ -165,6 +165,7 @@ const mediaQueries = () => {
     color: {
       gamut: mq('(color-gamut: rec2020)') ? 'rec2020' : mq('(color-gamut: p3)') ? 'p3' : mq('(color-gamut: srgb)') ? 'srgb' : undefined,
       range: mq('(dynamic-range: high)') ? 'high' : 'standard',
+      videoRange: mq('(video-dynamic-range: high)') ? 'high' : 'standard',
       forcedColors: mq('(forced-colors: active)') || undefined,
       reducedMotion: mq('(prefers-reduced-motion: reduce)') || undefined,
     },
@@ -358,6 +359,7 @@ export function attachTelemetry(player, video, roomId, options = {}) {
     if (mediaCap?.film) capsFilm = true;
     push('caps', {
       ua: g(() => nav().userAgent), uaBrands: g(() => nav().userAgentData?.brands),
+      tv: isTv(nav()) || undefined,
       platform: g(() => nav().userAgentData?.platform) ?? g(() => nav().platform), mobile: g(() => nav().userAgentData?.mobile),
       lang: g(() => nav().language), langs: g(() => [...(nav().languages ?? [nav().language])]),
       tz: g(() => Intl.DateTimeFormat().resolvedOptions().timeZone), tzOffset: g(() => new Date().getTimezoneOffset()),

@@ -4,6 +4,7 @@
 // media-PTS anchor (timelineOffset) that maps séance positions onto media time.
 import { HLS_EVENTS, hlsErrorPayload, hlsEventPayload } from './hls-events.js';
 import { INACTIVITY_MS, Reserve, reserveBudget, reserveLoader } from './reserve.js';
+import { isTv } from './device.js';
 
 // Native HLS lists chapters and metadata alongside subtitles in textTracks.
 const subtitleTracks = video => Array.from(video.textTracks ?? []).filter(track => ['subtitles', 'captions'].includes(track.kind));
@@ -189,8 +190,10 @@ export class HlsJsBackend {
     this.loads = new LoadWatch((context, tries) => emit('retrying', { file: String(context?.url ?? '').split('/').pop().slice(0, 80), n: tries }));
     const Loader = window.Hls.DefaultConfig?.loader && patientLoader(window.Hls.DefaultConfig.loader, this.loads);
     const off = (() => { try { return localStorage.movieReserve === 'off'; } catch { return false; } })();
-    const budget = off ? 0 : reserveBudget(globalThis.navigator?.deviceMemory, isMobileDevice());
-    this.reserve = Loader && budget ? new Reserve({ budget, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
+    const memory = globalThis.navigator?.deviceMemory, tv = isTv();
+    const budget = off ? 0 : reserveBudget(memory, isMobileDevice(), tv);
+    const maxParallel = tv || memory < 2 ? 1 : 2;
+    this.reserve = Loader && budget ? new Reserve({ budget, parallel: maxParallel, maxParallel, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
       (type === 'main' ? this.hls.levels : this.hls.audioTracks)?.[level]?.details?.fragments }) : null;
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
       if (frag.type === 'main') emit('reserve', { sn: frag.sn, hit: entry ? (entry.data ? 'ready' : 'pending') : 'miss',

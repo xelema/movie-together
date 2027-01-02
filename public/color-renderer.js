@@ -9,6 +9,7 @@
 // gamut map perceptual via LUT 3D ICh, sortie gamma 2.2 apres remap du point
 // noir, dither blue noise 64x64. Reference : docs/research/mpv-pipeline.md,
 // portee depuis libplacebo (tone_mapping.c, gamut_mapping.c, shaders/colorspace.c).
+import { videoCodec } from './device.js';
 
 const vertex = `#version 300 es
 in vec2 position;
@@ -603,7 +604,7 @@ export async function nativeHdrPipeline(rendition, bitrate) {
     const info = await navigator.mediaCapabilities?.decodingInfo({
       type: window.MediaSource ? 'media-source' : 'file',
       video: {
-        contentType: `video/mp4${rendition.codecs ? `; codecs="${rendition.codecs}"` : ''}`,
+        contentType: `video/mp4${rendition.codecs ? `; codecs="${videoCodec(rendition.codecs)}"` : ''}`,
         width: rendition.width || 1920, height: rendition.height || 1080,
         bitrate: bitrate || 20_000_000, framerate: 24,
         transferFunction: pq ? 'pq' : 'hlg',

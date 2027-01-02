@@ -18,8 +18,11 @@ const reserved = frag => KINDS.includes(frag?.type) && Number.isInteger(frag.sn)
 
 // ponytail: mémoire seulement, plafond fixe par taille d'appareil. Passer par
 // Cache Storage ou OPFS si une réserve de dizaines de minutes devient utile.
-export const reserveBudget = (memoryGb, mobile = false) => memoryGb === undefined ? (mobile ? 128 : 384) * MB
-  : memoryGb >= 8 ? 768 * MB : memoryGb >= 4 ? 384 * MB : memoryGb >= 2 ? 96 * MB : 0;
+// A TV gets little whatever it says, and one download at a time: LG advises under 250 MB for a
+// whole page. No device goes without: one segment ahead is what fills a small MSE buffer in time.
+export const reserveBudget = (memoryGb, mobile = false, tv = false) => tv ? (memoryGb < 2 ? 32 : 96) * MB
+  : memoryGb === undefined ? (mobile ? 128 : 384) * MB
+  : memoryGb >= 8 ? 768 * MB : memoryGb >= 4 ? 384 * MB : memoryGb >= 2 ? 96 * MB : 32 * MB;
 
 export const fetchBytes = (url, signal) => new Promise((resolve, reject) => {
   const request = new XMLHttpRequest();
@@ -37,8 +40,8 @@ export const fetchBytes = (url, signal) => new Promise((resolve, reject) => {
 });
 
 export class Reserve {
-  constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, parallel = PARALLEL, now = () => performance.now(), onArrival }) {
-    Object.assign(this, { fragments, fetch, budget, ahead, parallel, now, onArrival });
+  constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, parallel = PARALLEL, maxParallel = PARALLEL, now = () => performance.now(), onArrival }) {
+    Object.assign(this, { fragments, fetch, budget, ahead, parallel, maxParallel, now, onArrival });
     this.entries = new Map();
     this.anchors = {};
     this.urgent = 0;
@@ -75,7 +78,7 @@ export class Reserve {
     return entry;
   }
 
-  pace({ ahead = AHEAD_SECONDS, parallel = PARALLEL }) { Object.assign(this, { ahead, parallel }); this.refill(); }
+  pace({ ahead = AHEAD_SECONDS, parallel = this.maxParallel }) { Object.assign(this, { ahead, parallel }); this.refill(); }
 
   // Wraps a load hls.js runs itself: the reserve stays quiet until it lands.
   urgentLoad() {

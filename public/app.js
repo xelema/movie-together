@@ -11,6 +11,7 @@ import { attachFullscreen } from './fullscreen.js';
 import { attachAudioBoost } from './audio-boost.js';
 import { jsonResult, readJson, responseError } from './http.js';
 import { settle } from './settle.js';
+import { isTv } from './device.js';
 
 const $ = id => document.getElementById(id);
 const LANGUAGE_OPTIONS = { fr: 'Français', ko: '한국어', vi: 'Tiếng Việt' };
@@ -324,7 +325,7 @@ function updatePlayback(controller) {
 // is open is written in the dialog's own alert, above the veil, where it can be
 // read and dismissed from the keyboard.
 let noticeTimer = null;
-const dialogAlert = () => [...document.querySelectorAll('dialog[open]')].at(-1)?.querySelector('.dialog-error') ?? null;
+const dialogAlert = () => [...document.querySelectorAll('dialog[open]')].pop()?.querySelector('.dialog-error') ?? null;
 function showAlert(node, message) { node.textContent = message; node.hidden = !message; }
 function notice(message = '', sticky = false) {
   const error = message instanceof Error;
@@ -908,7 +909,7 @@ function openPlayer(id, roomState, context) {
         $('voice-mic').disabled = !voice.available;
         $('voice-mic').title = voice.available ? '' : t('Traduction vocale indisponible', '음성 번역을 사용할 수 없습니다');
       }
-      $('webcam-toggle').hidden = !message.webcam?.enabled;
+      $('webcam-toggle').hidden = !message.webcam?.enabled || isTv();
       webcam?.announce();
       const key = JSON.stringify([movie?.id, movie?.title, message.code, controller.memberId,
         language(), message.members.map(({ id, name, waiting, reason, blockers, failure, buffered }) =>
@@ -917,6 +918,8 @@ function openPlayer(id, roomState, context) {
       controller.roomUIKey = key;
       $('movie-title').textContent = movie?.title ?? ''; $('room-movie').value = movie?.id ?? '';
       if (message.code) $('room-code').textContent = message.code;
+      $('device-test').hidden = !isTv() && !session.admin;
+      $('device-test').href = `/device-test.html#room=${id}&member=${controller.memberId}`;
       updateFilmMeta();
       const ready = message.members.filter(member => !member.waiting).length, total = message.members.length;
       $('member-count').textContent = total ? t(`${ready} personne${ready > 1 ? 's' : ''} prête${ready > 1 ? 's' : ''} sur ${total}`, `${total}명 중 ${ready}명 준비 완료`, `${ready}/${total} người sẵn sàng`) : '';

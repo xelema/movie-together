@@ -66,8 +66,8 @@ export function freezesOf(samples, from = -Infinity, to = Infinity) {
 }
 export const total = freezes => Math.round(freezes.reduce((sum, freeze) => sum + freeze.seconds, 0) * 10) / 10;
 
-async function openViewer(browser, { relay, room, cookie, name, init, arrive = true }) {
-  const context = await browser.newContext({ locale: 'fr-FR' });
+async function openViewer(browser, { relay, room, cookie, name, init, arrive = true, context: contextOptions }) {
+  const context = await browser.newContext({ locale: 'fr-FR', ...contextOptions });
   const [key, value] = cookie.split('=');
   await context.addCookies([{ name: key, value, domain: '127.0.0.1', path: '/' }]);
   await context.addInitScript(probe, SAMPLE_MS);

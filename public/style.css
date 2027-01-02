@@ -305,6 +305,15 @@ video::cue{color:#fff;background:transparent;font-family:Arial,"Segoe UI",sans-s
 #webcam-placeholder{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:10px;
   color:var(--text-3);font-size:12px;text-align:center;overflow-wrap:anywhere}
 #webcam-placeholder:empty{display:none}
+#device-page{max-width:900px;font-size:20px;line-height:1.5}
+#device-page #run{font-size:28px;min-height:84px;padding:0 48px}
+#device-page #run:focus-visible{outline:4px solid var(--text);outline-offset:4px}
+#device-page video{width:320px;max-width:100%;aspect-ratio:16/9;background:#000;border-radius:8px}
+#device-page #results{padding-left:28px;overflow-wrap:anywhere}
+#device-page #results li{margin:14px 0}
+#webcam-overlay[data-tv]{width:auto;height:auto;min-width:0;min-height:0}
+#webcam-overlay[data-tv] #webcam-placeholder{position:static;padding:8px 14px}
+#webcam-overlay[data-tv] .webcam-resize-handle{display:none}
 #webcam-self-preview{position:absolute;right:8px;bottom:8px;width:30%;height:auto;aspect-ratio:4/3;object-fit:cover;border-radius:6px;
   border:1px solid rgba(255,255,255,.25);transform:scaleX(-1);background:#000;box-shadow:0 2px 8px rgba(0,0,0,.5);z-index:2;pointer-events:none;transition:all .2s var(--ease)}
 #webcam-overlay[data-solo=true] #webcam-placeholder{display:none}
