@@ -68,7 +68,7 @@ export class Reserve {
 
   // A download under way takes its place at once: counted only when it lands, two segments of
   // 35 MB used to come on top of the budget.
-  get bytes() { let total = this.spent(); for (const entry of this.entries.values()) total += entry.data ? entry.bytes : entry.onDisk ? 0 : this.heaviest[entry.frag.type]; return total; }
+  get bytes() { let total = this.spent(); for (const entry of this.entries.values()) total += entry.data || entry.reading ? entry.bytes : entry.onDisk ? 0 : this.heaviest[entry.frag.type]; return total; }
 
   // Seconds ready in a row after what hls.js last asked for, on the video track.
   get seconds() {
@@ -105,7 +105,7 @@ export class Reserve {
     this.anchors[frag.type] = frag;
     const entry = this.entries.get(frag.url) ?? null;
     if (!entry) { this.misses++; this.trim(); return null; }
-    this.hits++;
+    this.hits++; entry.given = false;
     if (!entry.data && entry.onDisk && !entry.reading) this.recall(entry);
     this.refill();
     return entry;
@@ -115,7 +115,7 @@ export class Reserve {
   keep(frag, data) {
     if (this.destroyed || !reserved(frag) || this.entries.has(frag.url)) return;
     const { url, sn, level, start, duration, type } = frag;
-    const entry = { frag: { url, sn, level, start, duration, type }, bytes: data.byteLength, data, abort: null, timing: { start: this.now(), first: this.now(), end: this.now() } };
+    const entry = { frag: { url, sn, level, start, duration, type }, bytes: data.byteLength, data, given: true, abort: null, timing: { start: this.now(), first: this.now(), end: this.now() } };
     entry.promise = Promise.resolve(entry);
     this.weigh(type, data.byteLength);
     this.entries.set(url, entry);
@@ -143,8 +143,8 @@ export class Reserve {
   // distant link, it is the one that keeps it busy.
   until(anchor) { return Math.max(this.position() + this.ahead, anchor.start + Math.min(this.ahead, NEXT_SECONDS)); }
 
-  // Out of the window, or over the budget: the past goes first, the oldest first, then the
-  // farthest film to come. `room` is what is about to be added.
+  // Out of the window, or over the budget: the past goes first, then what hls.js has already been
+  // given, the oldest first, then the farthest film to come. `room` is what is about to be added.
   trim(room = 0) {
     for (const [url, entry] of this.entries) if (!this.wanted(entry.frag)) this.drop(url, entry);
     if (this.disk && !this.disk.broken) {
@@ -154,10 +154,11 @@ export class Reserve {
     } else if (this.bytes + room <= this.budget) return true;
     const fits = () => this.bytes + room <= this.budget && this.diskBytes + room <= DISK_BYTES;
     const position = this.position(), all = [...this.entries.values()].sort((a, b) => a.frag.start - b.frag.start);
-    const past = all.filter(({ frag }) => frag.start + frag.duration <= position);
-    for (const entry of past) { this.drop(entry.frag.url, entry); if (fits()) return true; }
+    // Held twice, here and in the buffer of hls.js. One still on its way is what hls.js waits for.
+    const past = all.filter(({ frag }) => frag.start + frag.duration <= position), given = all.filter(entry => !past.includes(entry) && entry.data && !this.after(entry.frag));
+    for (const entry of [...past, ...given]) { this.drop(entry.frag.url, entry); if (fits()) return true; }
     if (room) return false;
-    const coming = all.filter(({ frag }) => frag.type === 'main' && frag.start + frag.duration > position);
+    const coming = all.filter(({ frag }) => frag.type === 'main' && this.after(frag));
     while (coming.length > KEEP_AT_LEAST && this.bytes > this.budget) { const entry = coming.pop(); this.drop(entry.frag.url, entry); }
     return this.bytes <= this.budget;
   }
@@ -165,16 +166,20 @@ export class Reserve {
 
   // The next two picture segments and what is on its way stay in memory: a write can take two
   // seconds on a busy disk, and hls.js must never wait for one. The rest goes to the disk, one
-  // segment at a time, and what comes near is read back before it is asked for.
-  near(frag) { const sn = this.anchors[frag.type]?.sn ?? 0; return frag.sn >= sn && frag.sn <= sn + KEEP_AT_LEAST; }
+  // segment at a time, and what comes near is read back before it is asked for. With segments so
+  // heavy that two of them fill the memory, one: nothing else could be downloaded.
+  get kept() { return this.budget < 4 * this.heaviest.main ? 1 : KEEP_AT_LEAST; }
+  near({ frag, given }) { const sn = this.anchors[frag.type]?.sn ?? 0; return frag.sn > sn ? frag.sn <= sn + this.kept : frag.sn === sn && !given; }
+  // hls.js has its copy: ours may go to the disk.
+  handed(entry) { entry.given = true; this.settleDisk(); }
   settleDisk() {
     if (!this.disk) return;
     for (const entry of this.entries.values()) {
-      if (entry.onDisk && !entry.data && !entry.reading && this.near(entry.frag)) this.recall(entry).catch(() => {});
-      else if (entry.onDisk && entry.data && !entry.reading && !this.near(entry.frag)) entry.data = null;
+      if (entry.onDisk && !entry.data && !entry.reading && this.near(entry)) this.recall(entry).catch(() => {});
+      else if (entry.onDisk && entry.data && !entry.reading && !this.near(entry)) entry.data = null;
     }
     if (this.writing || this.disk.broken) return;
-    const entry = [...this.entries.values()].find(({ data, onDisk, frag }) => data && !onDisk && !this.near(frag));
+    const entry = [...this.entries.values()].find(entry => entry.data && !entry.onDisk && !this.near(entry));
     if (!entry) return;
     this.writing = this.disk.put(fileName(entry.frag), entry.data.slice(0)).then(() => {
       // Dropped meanwhile, its file has to go too.
@@ -184,7 +189,7 @@ export class Reserve {
   }
   recall(entry) {
     entry.reading = true;
-    entry.promise = this.disk.get(fileName(entry.frag)).then(data => { Object.assign(entry, { data, reading: false }); return entry; },
+    entry.promise = this.disk.get(fileName(entry.frag)).then(data => { Object.assign(entry, { data, reading: false }); this.trim(); return entry; },
       error => { entry.reading = false; if (this.entries.get(entry.frag.url) === entry) this.entries.delete(entry.frag.url); throw error; });
     entry.promise.catch(() => {});
     return entry.promise;
@@ -208,11 +213,10 @@ export class Reserve {
     return best;
   }
 
-  // How many picture segments are held or on their way after the one hls.js last asked for.
-  coming() {
-    const sn = this.anchors.main?.sn ?? Infinity;
-    return [...this.entries.values()].filter(({ frag }) => frag.type === 'main' && frag.sn > sn).length;
-  }
+  // Beyond what hls.js last asked for.
+  after({ type, sn }) { return sn > (this.anchors[type]?.sn ?? Infinity); }
+  // How many picture segments are held or on their way there.
+  coming() { return [...this.entries.values()].filter(({ frag }) => frag.type === 'main' && this.after(frag)).length; }
 
   refill() {
     if (this.destroyed) return;
@@ -287,7 +291,9 @@ export function reserveLoader(Base, reserve, onTake) {
         Object.assign(this.stats.loading, ready.timing);
         this.stats.loaded = this.stats.total = ready.bytes;
         // A copy: hls.js empties the buffer it is given.
-        callbacks.onSuccess({ url: context.url, data: ready.data.slice(0), code: 200 }, this.stats, context, null);
+        const data = ready.data.slice(0);
+        reserve.handed(ready);
+        callbacks.onSuccess({ url: context.url, data, code: 200 }, this.stats, context, null);
       }, () => {
         if (this.activeEntry === entry) this.activeEntry = null;
         if (this.served !== callbacks || this.stats.aborted) return;

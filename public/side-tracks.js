@@ -22,9 +22,9 @@ export function parsePlaylist(text, base) {
 
 export class SideTracks {
   // `tracks` lists the playlists worth keeping, `position` is where the picture is in media
-  // time, `idle` says whether the link has nothing better to do.
-  constructor({ tracks, position, idle, ahead = AHEAD, fetch = fetchBytes, now = () => performance.now() }) {
-    Object.assign(this, { tracks, position, idle, ahead, fetch, now });
+  // time, `idle` says whether the link has nothing better to do, `most` how many bytes they may take.
+  constructor({ tracks, position, idle, ahead = AHEAD, most = Infinity, fetch = fetchBytes, now = () => performance.now() }) {
+    Object.assign(this, { tracks, position, idle, ahead, most, fetch, now });
     this.files = new Map(); this.known = new Map();
     this.pausedUntil = 0; this.loading = null;
     this.timer = setInterval(() => this.tick(), EVERY_MS);
@@ -43,10 +43,11 @@ export class SideTracks {
   }
 
   async tick() {
-    if (this.loading || this.now() < this.pausedUntil || !this.idle()) return;
     const wanted = this.wanted();
     const keep = new Set([...wanted.map(({ url }) => url), ...this.known.keys()]);
     for (const url of this.files.keys()) if (!keep.has(url)) this.files.delete(url);
+    // What is behind goes whatever the link does: it takes the place of the film itself.
+    if (this.loading || this.now() < this.pausedUntil || !this.idle() || this.bytes >= this.most) return;
     // The nearest film first, across the tracks.
     const next = wanted.filter(({ url }) => !this.files.has(url)).sort((a, b) => (a.start ?? -1) - (b.start ?? -1))[0];
     if (!next) return;

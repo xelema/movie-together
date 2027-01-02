@@ -59,18 +59,21 @@ const work = {
   // What a browser says of its storage is not what it grants: only a real write tells.
   async open({ name, slowest }) {
     if (!navigator.locks || !await held(name)) throw new Error('no lock');
+    // First of all: what a closed tab left may be what fills the disk.
+    await sweep(name);
     for (const make of [files, caches_]) {
+      let candidate = null;
       try {
-        const candidate = await make(name), at = performance.now();
+        candidate = await make(name);
+        const at = performance.now();
         await candidate.put('trial', new ArrayBuffer(TRIAL_BYTES));
         if ((await candidate.get('trial')).byteLength !== TRIAL_BYTES) throw new Error('short read');
         const speed = TRIAL_BYTES / 1024 ** 2 / ((performance.now() - at) / 1000);
         await candidate.remove('trial');
         if (speed < slowest) throw new Error(`${Math.round(speed)} MB/s`);
         store = candidate;
-        sweep(name);
         return { kind: candidate.kind, speed: Math.round(speed) };
-      } catch { }
+      } catch { await Promise.resolve(candidate?.erase()).catch(() => {}); }
     }
     throw new Error('no usable disk');
   },

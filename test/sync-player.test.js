@@ -550,6 +550,31 @@ test('a page keeps one seat through its connections, and says so', t => {
   assert.deepEqual(webcam, ['resumed', null, null]);
 });
 
+test('a restarted server is read on its own clock, even if the first connection to it drops at once', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { create } = fakeDom(t);
+  const { player } = create();
+  const say = message => player.ws.onmessage({ data: JSON.stringify(message) });
+  const connect = (bootId, offset, pongs = 3) => {
+    player.ws.onopen(); say({ type: 'welcome', id: 'me', sync: {}, protocol: 2, bootId, resumed: true });
+    for (let i = 0; i < pongs; i++) { const now = performance.now(); say({ type: 'pong', sentAt: now, serverNow: now + offset }); }
+  };
+  const state = epoch => say({ type: 'state', state: { epoch, phase: 'paused', position: epoch, startsAt: null, duration: 100 }, members: [] });
+  const drop = () => { player.ws.onclose({ code: 1006 }); t.mock.timers.tick(5000); };
+  connect('first', 5000); state(1);
+  assert.equal(Math.round(player.clock.offset), 5000);
+  // Reached, then lost before its clock could be measured: what it said stays unread.
+  drop(); connect('second', -9000, 1); state(2);
+  assert.equal(player.state.epoch, 1);
+  drop(); connect('second', -9000, 1); state(3);
+  assert.equal(player.state.epoch, 1);
+  for (let i = 0; i < 2; i++) { const now = performance.now(); say({ type: 'pong', sentAt: now, serverNow: now - 9000 }); }
+  assert.deepEqual([player.state.epoch, Math.round(player.clock.offset)], [3, -9000]);
+  // The same run from then on: read at once, on the clock in use.
+  drop(); connect('second', -9000, 0); state(4);
+  assert.equal(player.state.epoch, 4);
+});
+
 test('a hiccup of less than a second with film in hand stays unknown to the room', async t => {
   const advance = virtualTime(t);
   const { video, create } = fakeDom(t);

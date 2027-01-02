@@ -48,7 +48,7 @@ en arrière ne redemande rien au réseau. Ce que hls.js charge lui-même entre a
 | Fenêtre | 120 s derrière l'image, 480 s devant |
 | Budget mémoire | 1 843 Mio si `deviceMemory` vaut 16 ou plus, 768 Mio à 8, 384 Mio à 4 ou inconnu (Firefox, Safari), 96 Mio à 2 ou sur une TV, 32 Mio en dessous |
 | Ce qui compte dans le budget | Ce qui est tenu, ce qui arrive (au poids du plus gros segment vu) et les autres langues |
-| Budget dépassé | Le passé part d'abord, le plus ancien en premier, puis le film le plus lointain. Les deux segments qui suivent l'image restent toujours |
+| Budget dépassé | Le passé part d'abord, le plus ancien en premier, puis ce que hls.js a déjà reçu, puis le film le plus lointain. Les deux segments qui suivent l'image restent toujours |
 | Priorité | Un segment d'image que hls.js charge lui-même (départ, seek hors réserve) interrompt les téléchargements de la réserve et passe seul |
 | Seek | Ce qui sort de la nouvelle fenêtre est abandonné, un seek dans la fenêtre est immédiat |
 | Erreur | Le segment est oublié, le chargeur patient de `public/backends.js` le redemande sans fin, la réserve attend 5 s |

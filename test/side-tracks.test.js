@@ -33,6 +33,18 @@ test('the other languages are kept around the picture, one file at a time, when 
   clock = 5000; fail = false; await side.tick(); assert.ok(asked.length > 0);
 });
 
+test('what is behind is let go even when the link is busy, and the rest stays within its share', async t => {
+  let position = 0, idle = true;
+  const side = new SideTracks({ tracks: () => [LIST], position: () => position, idle: () => idle, now: () => 0, most: 10_000,
+    fetch: async url => url.endsWith('m3u8') ? bytes(playlist(200)) : new ArrayBuffer(1000) });
+  t.after(() => side.destroy());
+  await side.tick(); await new Promise(resolve => setTimeout(resolve, 20));
+  const full = side.bytes;
+  assert.ok(full >= 10_000 && full < 11_000, `${full}`);
+  idle = false; position = 400; await side.tick();
+  assert.ok(side.bytes < full - 1000, `${side.bytes}`);
+});
+
 test('a loader answers from there, and goes to the network for the rest', async () => {
   const calls = [];
   class Stock { constructor() { this.stats = { loading: {}, loaded: 0, total: 0 }; } load(context) { calls.push(context.url); } abort() {} destroy() { this.stats = null; } }

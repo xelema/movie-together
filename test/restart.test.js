@@ -181,3 +181,77 @@ test('a slow download does not hold the stop until its end', async t => {
   assert.ok(Date.now() - at < 3500, `stopped in ${Date.now() - at} ms`);
   await reader.cancel().catch(() => {});
 });
+
+// A room of two restored after a short stop, both playing on at 2400 s, with what each page last said.
+const restored = (fields = {}, options = { downtime: 3000 }) => {
+  const clock = { time: 1_000_000 }, room = new Room({ now: () => clock.time });
+  room.restore({ epoch: 7, phase: 'playing', position: 2400, wantsPlay: true, duration: 3600, members: ['a', 'b'].map(id => ({ id, catching: false, lastPosition: 2400,
+    report: { ready: true, position: 2400, bufferedUntil: 2450, coverUntil: 2600, rtt: 5, age: 200 }, ...fields[id] })) }, options);
+  const sequence = { a: 0, b: 0 };
+  return { clock, room, report: (id, more = {}) => { const position = room.positionAt(); return room.report(id, { epoch: room.epoch, sequence: sequence[id]++, position, bufferedUntil: position + 50, coverUntil: position + 200, ready: true, rtt: 5, ackStartsAt: null, ...more }); } };
+};
+
+test('the first page back does not move the film when it was not where the film is', () => {
+  // Its film was broken, or its sound never allowed: its picture stands at 600 s.
+  const broken = restored({ b: { catching: true, astray: true, failed: true } });
+  broken.room.resume('b', 600);
+  assert.deepEqual([broken.room.phase, Math.round(broken.room.positionAt())], ['playing', 2403]);
+  // In step until then but short of film during the stop, while the other one plays on.
+  const late = restored();
+  late.clock.time += 20_000; late.room.resume('b', 2405);
+  assert.deepEqual([late.room.phase, Math.round(late.room.positionAt())], ['playing', 2423]);
+  // Alone, its picture is the film.
+  const alone = restored({ a: { catching: true, astray: true } });
+  alone.clock.time += 20_000; alone.room.resume('b', 2405);
+  assert.equal(alone.room.position, 2405);
+});
+
+test('what makes a page a poor witness is kept through a restart, and ends once it is in step', () => {
+  const { room, report } = restored();
+  for (const id of ['a', 'b']) { room.resume(id, room.positionAt()); report(id); }
+  report('b', { ready: false, failure: 'Lecture impossible', position: 600, bufferedUntil: 600, coverUntil: 600 });
+  const kept = () => { const { astray, failed } = room.save().members.find(member => member.id === 'b'); return [astray, failed]; };
+  assert.deepEqual(kept(), [true, true]);
+  report('b');
+  assert.deepEqual(kept(), [false, false]);
+});
+
+test('a room whose viewers did not come through the restart does not play to nobody', () => {
+  const room = new Room();
+  room.restore({ epoch: 3, phase: 'playing', position: 900, wantsPlay: true, duration: 3600, members: [] }, { downtime: 2000 });
+  assert.deepEqual([room.phase, room.position, room.wantsPlay], ['paused', 900, false]);
+});
+
+test('the patience of a restart does not run out during a later wait', () => {
+  const { clock, room, report } = restored({}, { downtime: 60_000 });
+  for (const id of ['a', 'b']) room.resume(id, 2400);
+  const run = (seconds, ids, more) => { for (let i = 0; i < seconds * 5; i++) { clock.time += 200; for (const id of ids) report(id, more?.[id]); room.tick(); } };
+  run(8, ['a', 'b']);
+  assert.equal(room.phase, 'playing');
+  // B runs dry, and is then lost: it is waited for, whatever the restart had planned.
+  report('b', { bufferedUntil: room.positionAt() + 1, coverUntil: room.positionAt() + 1 });
+  room.absent('b'); run(12, ['a']);
+  assert.equal(room.phase, 'buffering');
+});
+
+test('probe rooms stay in their old file until the new one is written', async t => {
+  const bed = await bench(t), old = path.join(bed.dataDir, 'rooms.json');
+  await writeFile(old, JSON.stringify([{ code: 'probe-room', movieId: MOVIE, probe: true, languages: ['fr', 'ko'] }]));
+  await assert.rejects(bed.start({ password: 'short' }));
+  await stat(old);
+  // A disk that takes nothing.
+  await mkdir(`${bed.file}.tmp`);
+  t.mock.method(console, 'warn', () => {});
+  const run = await bed.start();
+  assert.deepEqual(run.hub.list().map(room => room.code), ['probe-room']);
+  await stat(old);
+});
+
+test('once the last state is written, nothing more is accepted', async t => {
+  const bed = await bench(t), run = await bed.start(), admin = await run.login();
+  const closing = run.stop();
+  const answer = await run.call('/api/logout', { cookie: admin, method: 'POST', body: {} }).then(response => response.status, () => 'refused');
+  await closing;
+  assert.ok([503, 'refused'].includes(answer), `${answer}`);
+  assert.equal((await (await bed.start()).call('/api/rooms', { cookie: admin })).status, 200);
+});
