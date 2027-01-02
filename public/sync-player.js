@@ -59,6 +59,9 @@ export class SyncPlayer {
     // above the control bar instead of on the frame's last line.
     this.subtitleLine = 84;
     this.name = name;
+    // This page's place in the room, which outlives its connections. Kept in memory only: a
+    // duplicated tab would copy it from sessionStorage and fight for it. No randomUUID on old TVs.
+    this.seat = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     this.clock = new Clock(); this.sequence = 0; this.activated = false; this.disposed = false;
     this.lastMessage = 0; this.lastEpoch = -1; this.internalUntil = 0; this.pendingPauses = 0; this.pendingPlays = 0;
     this.waitingAt = null; this.stallAt = null;
@@ -295,7 +298,7 @@ export class SyncPlayer {
     const connectAt = performance.now();
     this.emit('ws', { ev: 'connect', to: 0, retries: this.retries || undefined });
     this.drainedAt = performance.now();
-    const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?room=${this.roomId}`);
+    const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?room=${this.roomId}&v=2&seat=${this.seat}`);
     let opened = false;
     ws.onopen = () => {
       if (this.disposed || this.ws !== ws) return;
@@ -315,6 +318,9 @@ export class SyncPlayer {
       if (message.type === 'voice') this.onVoice?.(message);
       if (message.type === 'webcam') this.onWebcam?.(message);
       if (message.type === 'welcome') {
+        // Back on the same seat, a camera may still be running between the two pages. Under
+        // another identity, the old link leads nowhere.
+        if (this.memberId !== undefined) this.onWebcam?.(message.resumed ? { type: 'webcam', action: 'resumed' } : null);
         this.memberId = message.id;
         this.applySync(message.sync);
       }
@@ -349,7 +355,7 @@ export class SyncPlayer {
       this.emit('ws', { ev: 'close', to: 3, code: event.code, reason: event.reason || undefined,
         retries: this.retries || undefined, ms: Math.round(performance.now() - connectAt) });
       this.onVoice?.(null);
-      this.onWebcam?.(null);
+      if ([1000, 1008].includes(event.code)) this.onWebcam?.(null);
       clearInterval(this.initialPings); this.pauseLocal(); clearTimeout(this.startTimer); this.state = null; this.lost = true;
       clearTimeout(this.seekTimer); this.seekTimer = null; this.seekWanted = undefined;
       if ([1000, 1008].includes(event.code)) this.failure = 'Room fermée ou session expirée.';

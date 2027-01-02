@@ -912,8 +912,8 @@ function openPlayer(id, roomState, context) {
       $('webcam-toggle').hidden = !message.webcam?.enabled || isTv();
       webcam?.announce();
       const key = JSON.stringify([movie?.id, movie?.title, message.code, controller.memberId,
-        language(), message.members.map(({ id, name, waiting, reason, blockers, failure, buffered }) =>
-          [id, name, waiting, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
+        language(), message.members.map(({ id, name, waiting, absent, reason, blockers, failure, buffered }) =>
+          [id, name, waiting, absent, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
       if (controller.roomUIKey === key) return;
       controller.roomUIKey = key;
       $('movie-title').textContent = movie?.title ?? ''; $('room-movie').value = movie?.id ?? '';
@@ -927,7 +927,7 @@ function openPlayer(id, roomState, context) {
         const item = el('li'); item.dataset.ready = String(!member.waiting);
         item.append(el('span', ([...member.name.trim()][0] ?? '?').toUpperCase(), 'avatar'),
           el('strong', `${member.name}${member.id === controller.memberId ? t(' · vous', ' · 나') : ''}`),
-          el('span', member.waiting ? t('Chargement…', '준비 중…') : t('Prêt', '준비 완료'), member.waiting ? undefined : 'visually-hidden'));
+          el('span', member.absent ? t('Reconnexion…', '다시 연결 중…') : member.waiting ? t('Chargement…', '준비 중…') : t('Prêt', '준비 완료'), member.waiting || member.absent ? undefined : 'visually-hidden'));
         if (member.waiting && member.reason) item.append(el('small', why(member), 'track-tag'));
         return item;
       }));
@@ -1059,6 +1059,7 @@ const SETTING_LABELS = {
   lowBuffer: ['Réserve de lecture (s)', '재생 예비 버퍼 (초)'],
   reportTimeout: ['Expiration des rapports (s)', '보고서 만료 (초)'],
   startDelay: ['Délai maximal avant le départ (s)', '최대 시작 지연 (초)'],
+  outageMax: ['Place gardée après une coupure (s)', '연결이 끊긴 자리 유지 (초)'],
   tickMs: ['Cadence des états (ms)', '상태 전송 주기 (ms)'],
   sweepMs: ['Cadence de présence (ms)', '연결 점검 주기 (ms)'],
   ttlHours: ['Durée des sessions et séances (h)', '세션·시청방 유지 (시간)'],

@@ -136,7 +136,7 @@ export const test = base.extend({
         const relay = await startRelay(server.port);
         open.push(() => relay.close());
         if (more.link) relay.link(more.link);
-        const viewer = await openViewer(browser, { relay, room, name: viewerName, cookie: await server.guest(room.code), init, ...more });
+        const viewer = await openViewer(browser, { relay, room: bench.room, name: viewerName, cookie: await server.guest(bench.room.code), init, ...more });
         open.push(() => viewer.context.close());
         bench.viewers.push(viewer);
         return viewer;

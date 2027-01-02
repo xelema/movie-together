@@ -318,6 +318,7 @@ export const vietnamese = {
   'Expiration des rapports (s)': 'Hết hạn báo cáo (s)',
   'Délai maximal avant le départ (s)': 'Độ trễ tối đa trước khi bắt đầu (s)',
   'Cadence des états (ms)': 'Nhịp gửi trạng thái (ms)',
+  'Place gardée après une coupure (s)': 'Giữ chỗ sau khi mất kết nối (s)',
   'Cadence de présence (ms)': 'Nhịp kiểm tra kết nối (ms)',
   'Durée des sessions et séances (h)': 'Thời hạn phiên và buổi xem (h)',
   'Séances simultanées': 'Số buổi xem đồng thời',

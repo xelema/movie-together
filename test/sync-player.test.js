@@ -468,6 +468,31 @@ const inStep = (player, video, { ahead = 100 } = {}) => {
   deliver(player, { epoch: 4, phase: 'playing', position: 15, startsAt: performance.now() - 5000, duration: 1000 });
 };
 
+test('a page keeps one seat through its connections, and says so', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { create, sockets, hold } = fakeDom(t);
+  const urls = [], Socket = WebSocket;
+  globalThis.WebSocket = class extends Socket { constructor(url) { super(url); urls.push(new URL(url)); } };
+  const { player } = create();
+  const webcam = []; player.onWebcam = message => webcam.push(message && message.action);
+  const welcome = message => player.ws.onmessage({ data: JSON.stringify({ type: 'welcome', sync: {}, ...message }) });
+  welcome({ id: 'me', resumed: false });
+  player.ws.onclose({ code: 1006 }); t.mock.timers.tick(250);
+  assert.deepEqual(urls.map(url => url.searchParams.get('v')), ['2', '2']);
+  assert.match(urls[0].searchParams.get('seat'), /^[a-f0-9]{32}$/);
+  assert.equal(urls[0].searchParams.get('seat'), urls[1].searchParams.get('seat'));
+  // The camera goes from one page to the other: a cut of the room is not its end.
+  assert.deepEqual(webcam, []);
+  welcome({ id: 'me', resumed: true });
+  assert.deepEqual(webcam, ['resumed']);
+  player.ws.onclose({ code: 1006 }); t.mock.timers.tick(250);
+  welcome({ id: 'someone-new', resumed: false });
+  assert.deepEqual(webcam, ['resumed', null]);
+  assert.equal(player.memberId, 'someone-new');
+  player.ws.onclose({ code: 1000 });
+  assert.deepEqual(webcam, ['resumed', null, null]);
+});
+
 test('a hiccup of less than a second with film in hand stays unknown to the room', async t => {
   const advance = virtualTime(t);
   const { video, create } = fakeDom(t);

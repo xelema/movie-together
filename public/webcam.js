@@ -341,6 +341,14 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
       if (stream) await renegotiate();
       return;
     }
+    // One of the two came back on its seat after a cut. The picture does not go through the
+    // server and may never have stopped: only a dead link is made again.
+    if (event.action === 'peer-resumed' || event.action === 'resumed') {
+      if (event.from) peerId = event.from;
+      if (pc && !['failed', 'disconnected', 'closed'].includes(pc.connectionState)) return;
+      if (stream) await renegotiate(); else if (peerActive) watchPeer();
+      return;
+    }
     if (event.action === 'peer-left') resetRemote(false);
   };
   const stopCamera = (notify = true) => {
