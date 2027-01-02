@@ -12,10 +12,10 @@ Suivi de `docs/fluidity-roadmap.md`. Ce fichier permet de reprendre après une i
 | 6a. Garde de déploiement | #158 | en production | F31 |
 | 2. Fausses alertes | #159 | en production | F11 à F14 |
 | 3. TV LG | #160 | en production | F15 à F17 |
-| 4a. Places | #161 | en cours | F21 |
-| 4b. Coupures | #162 | en cours | F18 à F20, F22 à F25 |
-| 5. Arrivées | | en cours | F26 à F28 |
-| 6b. Redémarrage | | en cours | F29, F30 |
+| 4a. Places | #161 | en production | F21 |
+| 4b. Coupures | #162 | en production | F18 à F20, F22 à F25 |
+| 5. Arrivées | #163 | en cours | F26 à F28 |
+| 6b. Redémarrage | #164 | en cours | F29, F30 |
 | 7a. Fenêtre de la réserve | | en cours | F33 |
 | 7b. Réserve sur disque | | en cours | F32, F34, F35 |
 | 8. Prévision | | en cours | F36, F37 |
@@ -53,6 +53,10 @@ F38 à F41 (tests unitaires, navigateur, `npm audit`, couleurs) valent pour chaq
   (`localStorage.movieDisk = 'on'`).
 - **La prévision compte un silence de plus d'une seconde comme une coupure**, pas comme un débit :
   sinon une minute de Wi-Fi perdu annoncerait un film impossible.
+- **Une page qui n'était pas en phase ne dit pas où en est le film.** La première revenue après un
+  redémarrage pouvait ramener toute la salle à la position d'un lecteur en panne.
+- **Un budget trop petit sacrifie d'abord ce que hls.js a déjà reçu**, et jamais les deux segments
+  suivants. L'ordre inverse faisait retélécharger sans fin le même segment sur une TV.
 - **La prévision de chacun est montrée aux autres** : celui qui lance est rarement celui dont la
   connexion est lente.
 
@@ -85,6 +89,9 @@ Avant, puis après. « Sans réserve » et « avec » parlent du film chargé d'
 | Réseau muet 60 s | arrêt jusqu'à un clic | aucun gel |
 | 8 s d'avance, coupure de 20 s | arrêt jusqu'à un clic | un gel à 7,1 s, reprise seule 2,8 s après le retour |
 | Dix changements de langue à 260 ms | 10 gels de 0,7 à 1,4 s | aucun |
+| Arrivée à 260 ms, 10 et 4 Mbit/s | 10 et 24 s d'attente pour tous | aucun gel, l'arrivant est en phase après 9 et 15 s |
+| Film cassé, ou son jamais autorisé, chez un seul | la salle attend sans fin | aucun gel |
+| Serveur redémarré en 3 s, déploiement ou plantage | séance perdue, tout à refaire | aucun gel, tout le monde relié en 3,9 s |
 | Premiers sous-titres, Firefox | gel de 0,7 s chez l'autre | aucun |
 
 ## Points bloqués
