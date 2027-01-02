@@ -44,18 +44,22 @@ test('[F13] hls.js stepping over a hole sends no command', async ({ evening }) =
     window.commands = [];
     WebSocket.prototype.send = function (data) { if (String(data).includes('"command"')) window.commands.push(data); return send.call(this, data); };
   });
-  // Half a second of pictures taken out of the buffer, up to a key frame ahead.
+  // A few pictures taken out of the buffer up to a key frame ahead, like at a bad fragment seam.
   const hole = await b.page.evaluate(() => new Promise(resolve => {
     const video = document.querySelector('#video'), { player } = window;
     const key = Math.ceil((video.currentTime - player.offset + 3) / 4) * 4 + player.offset;
-    const buffers = [...player.backend.hls.media ? player.backend.hls.bufferController.sourceBuffers : []];
-    const [, buffer] = buffers.find(([type]) => type === 'video');
-    buffer.addEventListener('updateend', () => resolve([key - 0.6, key]), { once: true });
-    buffer.remove(key - 0.6, key);
+    const [, buffer] = player.backend.hls.bufferController.sourceBuffers.find(([type]) => type === 'video');
+    buffer.addEventListener('updateend', () => {
+      const ranges = Array.from({ length: buffer.buffered.length }, (_, i) => [buffer.buffered.start(i), buffer.buffered.end(i)]);
+      resolve([ranges[0][1], ranges[1]?.[0]]);
+    }, { once: true });
+    // The end stays short of the key frame: the browser removes up to the next one it finds.
+    buffer.remove(key - 0.2, key - 0.05);
   }));
+  expect(hole[1] - hole[0], 'the hole is there').toBeGreaterThan(0.1);
   await expect.poll(async () => (await b.last()).time, { timeout: 20_000 }).toBeGreaterThan(hole[1] + 3);
   const sent = await b.page.evaluate(() => window.commands), seeks = await b.events(from, 'seeking');
-  measure(`trou de ${hole[0].toFixed(1)} à ${hole[1].toFixed(1)} s, ${seeks.length} saut du moteur, ${sent.length} commande, A ${describe(await a.freezes(from))}`);
+  measure(`trou de ${hole[0].toFixed(2)} à ${hole[1].toFixed(2)} s, ${seeks.length} saut du moteur, ${sent.length} commande, A ${describe(await a.freezes(from))}`);
   expect(seeks.length, 'the engine stepped over the hole').toBeGreaterThan(0);
   expect(sent).toEqual([]);
   expect(await epoch(a)).toBe(before);
