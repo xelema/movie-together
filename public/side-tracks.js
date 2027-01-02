@@ -1,0 +1,86 @@
+// The languages nobody listens to, kept next to the one that plays. Changing language needs the
+// playlist of the new track, its init segment, then its first segment: three round trips, and
+// a silence on a distant link. A whole track weighs about one percent of the picture, so the
+// next minutes of each are downloaded ahead, one file at a time, once the film itself is safe.
+import { fetchBytes } from './reserve.js';
+
+// Film kept behind and ahead of the picture, in seconds.
+const BEHIND = 15, AHEAD = 120;
+const EVERY_MS = 500, RETRY_MS = 5000;
+const absolute = url => new URL(url, globalThis.location?.href).href;
+
+export function parsePlaylist(text, base) {
+  const segments = [];
+  let init = null, duration = 0, at = 0;
+  for (const line of text.split('\n').map(value => value.trim())) {
+    if (line.startsWith('#EXT-X-MAP')) init = new URL(/URI="([^"]+)"/.exec(line)[1], base).href;
+    else if (line.startsWith('#EXTINF:')) duration = parseFloat(line.slice(8));
+    else if (line && !line.startsWith('#')) { segments.push({ url: new URL(line, base).href, start: at, duration }); at += duration; }
+  }
+  return { init, segments };
+}
+
+export class SideTracks {
+  // `tracks` lists the playlists worth keeping, `position` is where the picture is in media
+  // time, `idle` says whether the link has nothing better to do.
+  constructor({ tracks, position, idle, fetch = fetchBytes, now = () => performance.now() }) {
+    Object.assign(this, { tracks, position, idle, fetch, now });
+    this.files = new Map(); this.known = new Map();
+    this.pausedUntil = 0; this.loading = null;
+    this.timer = setInterval(() => this.tick(), EVERY_MS);
+    this.timer.unref?.();
+  }
+  get bytes() { let total = 0; for (const data of this.files.values()) total += data.byteLength; return total; }
+
+  wanted() {
+    const position = this.position();
+    return this.tracks().map(absolute).flatMap(url => {
+      const list = this.known.get(url);
+      if (!list) return [{ url }];
+      return [...list.init ? [{ url: list.init }] : [], ...list.segments.filter(({ start, duration }) =>
+        start + duration > position - BEHIND && start < position + AHEAD)];
+    });
+  }
+
+  async tick() {
+    if (this.loading || this.now() < this.pausedUntil || !this.idle()) return;
+    const wanted = this.wanted();
+    const keep = new Set([...wanted.map(({ url }) => url), ...this.known.keys()]);
+    for (const url of this.files.keys()) if (!keep.has(url)) this.files.delete(url);
+    // The nearest film first, across the tracks.
+    const next = wanted.filter(({ url }) => !this.files.has(url)).sort((a, b) => (a.start ?? -1) - (b.start ?? -1))[0];
+    if (!next) return;
+    const controller = this.loading = new AbortController();
+    try {
+      const data = await this.fetch(next.url, controller.signal);
+      if (this.destroyed) return;
+      this.files.set(next.url, data);
+      if (!this.known.has(next.url) && next.start === undefined && /\.m3u8$/.test(next.url)) this.known.set(next.url, parsePlaylist(new TextDecoder().decode(data), next.url));
+    } catch { this.pausedUntil = this.now() + RETRY_MS; }
+    finally { this.loading = null; }
+    if (!this.destroyed) this.tick();
+  }
+
+  // A copy: hls.js empties the buffer it is given.
+  read(url) { return this.files.get(absolute(url))?.slice(0) ?? null; }
+  destroy() { this.destroyed = true; clearInterval(this.timer); this.loading?.abort(); this.files.clear(); }
+}
+
+// A loader that answers from there when it can.
+export const sideLoader = (Base, side) => class SideLoader extends Base {
+  load(context, config, callbacks) {
+    const data = context.rangeEnd ? null : side()?.read(context.url);
+    if (!data) return super.load(context, config, callbacks);
+    const { stats } = this, now = performance.now();
+    this.pending = callbacks;
+    Promise.resolve().then(() => {
+      if (this.pending !== callbacks || !this.stats) return;
+      this.pending = null;
+      Object.assign(stats.loading, { start: now, first: now, end: now });
+      stats.loaded = stats.total = data.byteLength;
+      callbacks.onSuccess({ url: context.url, data: context.responseType === 'arraybuffer' ? data : new TextDecoder().decode(data), code: 200 }, stats, context, null);
+    });
+  }
+  abort() { this.pending = null; super.abort(); }
+  destroy() { this.pending = null; super.destroy(); }
+};

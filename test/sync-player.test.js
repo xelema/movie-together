@@ -468,6 +468,63 @@ const inStep = (player, video, { ahead = 100 } = {}) => {
   deliver(player, { epoch: 4, phase: 'playing', position: 15, startsAt: performance.now() - 5000, duration: 1000 });
 };
 
+// Cut off: the socket is gone, the room was playing when last heard.
+const cutOff = player => { player.protocol = 2; player.sync.outageMax = 120_000; player.ws.readyState = 3; player.ws.onclose({ code: 1006 }); };
+
+test('the end of the film during a cut is the end, not a loop', async t => {
+  const advance = virtualTime(t);
+  const { video, create } = fakeDom(t);
+  const { player } = create();
+  inStep(player, video, { ahead: 30 }); player.decoded = true;
+  let plays = 0; video.play = function () { plays++; this.paused = false; return Promise.resolve(); };
+  deliver(player, { epoch: 5, phase: 'playing', position: 990, startsAt: performance.now() - 8000, duration: 1000 });
+  Object.assign(video, { currentTime: 998, paused: false });
+  cutOff(player); clearTimeout(player.retry); plays = 0;
+  // What an element does on reaching its end.
+  await advance(2000); Object.assign(video, { currentTime: 1000, paused: true, ended: true }); video.fire('pause');
+  await advance(5000);
+  assert.equal(plays, 0); assert.equal(video.currentTime, 1000);
+});
+
+test('a page that holds no more film no longer says it goes on', async t => {
+  virtualTime(t);
+  const { video, create } = fakeDom(t);
+  const { player } = create();
+  let ahead = 30;
+  inStep(player, video); video.buffered = { length: 1, start: () => 0, end: () => video.currentTime + ahead };
+  cutOff(player); clearTimeout(player.retry);
+  assert.equal(player.coasting, true);
+  ahead = 0; assert.equal(player.coasting, false);
+});
+
+test('a question to the room that never gets its answer does not end the reconnections', async t => {
+  const advance = virtualTime(t);
+  const { video, create, sockets } = fakeDom(t);
+  const { player } = create();
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
+  Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: (url, { signal } = {}) => new Promise((resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')))) });
+  t.after(() => Object.defineProperty(globalThis, 'fetch', saved));
+  inStep(player, video); player.protocol = 2; player.sync.outageMax = 120_000;
+  const refuse = () => { const { ws } = player; if (ws.readyState === 0) { ws.readyState = 3; ws.onclose({ code: 1006 }); } };
+  cutOff(player);
+  for (let i = 0; i < 60; i++) { refuse(); await advance(1000); }
+  // Cut off and playing on its own film, it also tries often: what it holds runs out.
+  assert.ok(sockets.length > 6, `${sockets.length} sockets in a minute`);
+});
+
+test('a change of language is announced until the sound is back, not until the next report', async t => {
+  const advance = virtualTime(t);
+  const { video, create } = fakeDom(t);
+  const { player, sent } = create();
+  let ahead = 30;
+  inStep(player, video); video.buffered = { length: 1, start: () => 0, end: () => video.currentTime + ahead };
+  const last = () => sent.filter(message => message.type === 'report').at(-1), step = async () => { player.lastMessage = performance.now(); video.currentTime += 0.2; await advance(200); };
+  player.changeTrack('audio', 1);
+  await step(); assert.equal(last().switching, 1);
+  ahead = 3; await step(); assert.equal(last().switching, 1); assert.equal(last().ready, true);
+  ahead = 12; await step(); await step(); assert.equal(last().switching, undefined);
+});
+
 test('a page keeps one seat through its connections, and says so', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const { create, sockets, hold } = fakeDom(t);

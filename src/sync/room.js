@@ -24,13 +24,20 @@ const END_SLACK = 0.05;
 const MIN_LEAD = 250;
 const LEAD_MARGIN = 120;
 
+// A member that catches up counts again after this long in step with the film, in
+// milliseconds. In step means what its own page leaves alone: it corrects a drift over 1.2 s.
+const SETTLED_MS = 2000;
+const IN_STEP = 1.5;
+// Longest a change of language may leave a member short of sound without stopping the room.
+const SWITCHING_MS = 5000;
+
 export class Room {
   constructor({ now = () => performance.now(), minBuffer = 8, lowBuffer = 3,
-    reportTimeout = 3000, startDelay = 1000 } = {}) {
+    reportTimeout = 3000, startDelay = 1000, outageMax = 120_000 } = {}) {
     if (!(validThresholds({ minBuffer, lowBuffer }) && reportTimeout > startDelay && startDelay > 0)) {
       throw new RangeError('Invalid synchronization thresholds');
     }
-    Object.assign(this, { now, minBuffer, lowBuffer, reportTimeout, startDelay });
+    Object.assign(this, { now, minBuffer, lowBuffer, reportTimeout, startDelay, outageMax });
     this.members = new Map();
     this.epoch = 0;
     this.phase = 'paused';
@@ -43,6 +50,8 @@ export class Room {
     this.cause = 'unknown';
     // Who caused it, with the status that did: the freeze itself wipes their reports.
     this.stuck = [];
+    // The film stopped with nobody connected: it starts again where its next viewer left it.
+    this.abandoned = false;
   }
 
   snapshot() {
@@ -58,13 +67,52 @@ export class Room {
   // How far a member must be buffered: the reserve, or the end of the film.
   required(position, reserve) { return Math.min((this.duration ?? Infinity) - END_SLACK, position + reserve); }
 
-  // A report is healthy when it is fresh, self-declared ready, and buffered past
+  fresh(member, time) { return !!member.report && time - member.report.receivedAt < this.reportTimeout; }
+  // Not a word for a while, whatever its socket looks like from here.
+  silent(member, time) { return !member.connected || time - member.heardAt >= this.reportTimeout; }
+
+  // A member is healthy when its report is fresh, self-declared ready, and buffered past
   // the reserve the current phase requires. One definition, shared by tick() and memberStatus().
-  healthy(report, reserve, position, time) {
-    return report && report.ready &&
-      time - report.receivedAt < this.reportTimeout &&
-      report.bufferedUntil >= this.required(position, reserve);
+  healthy(member, reserve, position, time) {
+    const { report } = member;
+    if (!report?.ready) return false;
+    if (!this.fresh(member, time)) return this.coasting(member, position, time);
+    return report.bufferedUntil >= this.required(position, reserve) ||
+      (this.phase === 'playing' && member.switchingAt !== null && time - member.switchingAt < SWITCHING_MS);
   }
+
+  // Nobody hears from this member, and its page plays on with what it holds: that was true when
+  // it last spoke, and stays so until the film it said it could play without the network runs
+  // out, a second early. An older page stops by itself as soon as it is cut off.
+  coasting(member, position, time) {
+    const { report } = member;
+    return member.v2 && this.phase === 'playing' && !!report?.ready && time - report.receivedAt < this.outageMax &&
+      (report.coverUntil ?? report.bufferedUntil) >= this.required(position, 1);
+  }
+
+  // Who the room waits for, and who it does not: a member that catches up by itself.
+  counted() { return [...this.members].filter(([, member]) => !member.catching); }
+
+  // Somebody catching up counts again once it has been in step for a while. In a room that
+  // stands still, being where the film is with the film in hand is enough. And when nobody else
+  // connected counts any more, it does at once: a room is never played to nobody.
+  settle(position, time) {
+    for (const [, member] of this.members) {
+      if (!member.catching) continue;
+      const { report } = member;
+      const held = report?.ready && this.fresh(member, time) && report.bufferedUntil >= this.required(position, this.minBuffer);
+      if (this.phase !== 'playing') { if (held && this.aligned(report, position)) member.catching = false; continue; }
+      const expected = this.positionAt(report ? report.receivedAt - (report.rtt ?? 0) / 2 : time);
+      if (!held || time < this.startsAt || Math.abs(report.position - expected) > IN_STEP) { member.steadyAt = null; continue; }
+      member.steadyAt ??= time;
+      if (time - member.steadyAt >= SETTLED_MS) member.catching = false;
+    }
+    // Somebody whose place is kept and whose film goes on still stands for the room.
+    const stands = member => !member.catching && (member.connected || this.phase !== 'playing' || this.coasting(member, position, time));
+    const all = [...this.members.values()];
+    if (!all.some(stands)) for (const member of all) if (member.connected) member.catching = false;
+  }
+  letCatchUp(member) { Object.assign(member, { catching: true, steadyAt: null }); }
 
   // Shared by the start gate in tick() and by the display in memberStatus(): one
   // definition of "in step", so a stuck séance never blames an alignment it
@@ -88,14 +136,14 @@ export class Room {
     const report = member.report;
     const reserve = this.phase === 'playing' ? this.lowBuffer : this.minBuffer;
     const aligned = this.aligned(report, position);
-    const waiting = !this.healthy(report, reserve, position, time) ||
-      (this.wantsPlay && this.phase !== 'playing' && !aligned);
-    const fresh = report && time - report.receivedAt < this.reportTimeout;
+    const waiting = !member.catching && (!this.healthy(member, reserve, position, time) ||
+      (this.wantsPlay && this.phase !== 'playing' && !aligned));
+    const fresh = this.fresh(member, time);
     const buffered = report && report.bufferedUntil >= this.required(position, reserve);
     const reason = !waiting ? null : !report ? 'no-report' : !fresh ? 'stale-report'
       : !report.ready ? 'not-ready' : !buffered ? 'low-buffer' : 'misaligned';
     // Seconds of buffer ahead of the shared position vs what the room requires.
-    return { waiting, reason, blockers: report?.blockers ?? [], failure: report?.failure ?? null,
+    return { waiting, ...(member.catching ? { catching: true } : {}), reason, blockers: report?.blockers ?? [], failure: report?.failure ?? null,
       buffered: report ? report.bufferedUntil - position : 0,
       needed: this.required(position, reserve) - position };
   }
@@ -104,7 +152,7 @@ export class Room {
   // it and armed its timer. `startDelay` is the ceiling, and all of it applies as
   // long as one member reports no round trip, which is what an older client does.
   lead() {
-    const slowest = Math.max(...[...this.members.values()].map(member => member.report?.rtt ?? Infinity));
+    const slowest = Math.max(...this.counted().map(([, member]) => member.report?.rtt ?? Infinity));
     return Math.min(this.startDelay, Math.max(MIN_LEAD, slowest + LEAD_MARGIN));
   }
 
@@ -115,8 +163,14 @@ export class Room {
     this.startsAt = null;
     this.phase = this.wantsPlay ? 'buffering' : 'paused';
     this.epoch++;
-    // Readiness from before a pause/seek cannot authorize a new start.
-    for (const member of this.members.values()) member.report = null;
+    // Somebody cut off is waited for when the film stopped for want of theirs, never when
+    // somebody else asked for something or got stuck: they will catch up.
+    const time = this.now();
+    for (const [id, member] of this.members) {
+      if (member.v2 && this.silent(member, time) && !stuck.some(other => other.id === id)) this.letCatchUp(member);
+      // Readiness from before a pause/seek cannot authorize a new start.
+      member.report = null; member.steadyAt = null;
+    }
   }
 
   // `changed` marks an epoch or phase move: worth broadcasting right away
@@ -126,16 +180,55 @@ export class Room {
   }
 
   // `v2`: a page that knows how to come back to its seat and to catch up by itself.
-  join(id, { v2 = false } = {}) {
+  // `from`: where the page it replaces had left the film, for a viewer that was alone.
+  join(id, { v2 = false, from = null } = {}) {
+    const alone = from !== null && !this.watched();
     if (this.members.has(id)) throw new Error('Participant already joined');
-    this.members.set(id, { sequence: -1, report: null, v2 });
+    this.members.set(id, { sequence: -1, report: null, v2, connected: true, catching: false, steadyAt: null, switchingAt: null, lastPosition: null, heardAt: this.now(), returning: false });
+    this.abandoned = false;
     this.freeze('join', [{ id, waiting: true, reason: 'join', blockers: [], failure: null }]);
+    if (alone) this.position = Math.min(this.position, from);
     return { snapshot: this.snapshot(), changed: true };
   }
 
   // The same member on a new connection: nothing of it changes for the others. Its page counts
   // its reports from zero again.
-  resume(id) { this.requireMember(id).sequence = -1; }
+  // `at`: where its picture is now. It only matters when the film had nobody left to watch it.
+  resume(id, at) {
+    const member = this.requireMember(id), alone = !this.watched();
+    Object.assign(member, { sequence: -1, connected: true, heardAt: this.now(), returning: true });
+    // Nobody was watching: the film did not go on for anybody, whether the room has stopped
+    // since or still believed in what this member said it held.
+    const position = Number.isFinite(at) ? at : this.abandoned ? member.lastPosition : null;
+    if (position !== null && (this.abandoned || (alone && this.phase === 'playing' && this.positionAt() - position > IN_STEP))) {
+      this.freeze('resume');
+      this.position = Math.max(0, Math.min(this.position, position));
+      member.returning = false;
+    }
+    this.abandoned = false;
+  }
+  watched() { return [...this.members.values()].some(member => member.connected); }
+
+  // Its connection is gone, its seat is kept.
+  // `aside`: the same person still watches in another tab, nobody waits for this one.
+  absent(id, { aside = false } = {}) {
+    const member = this.requireMember(id);
+    member.connected = false;
+    if (aside) this.letCatchUp(member);
+    return this.tick();
+  }
+
+  // The room goes on without somebody it was waiting for, who catches up later. Only if
+  // somebody else is there and ready: it would otherwise play to nobody.
+  skip(target) {
+    const member = this.requireMember(target), time = this.now();
+    const others = this.counted().filter(([id, other]) => id !== target && other.connected &&
+      this.healthy(other, this.minBuffer, this.position, time) && this.aligned(other.report, this.position));
+    if (this.phase !== 'buffering' || !member.v2 || member.catching || !others.length) return { snapshot: this.snapshot(), changed: false };
+    this.letCatchUp(member);
+    this.tick();
+    return { snapshot: this.snapshot(), changed: true };
+  }
 
   // `superseded`: the person is still here behind another socket of the same
   // session (a reconnect whose predecessor never closed, a second tab). Only
@@ -162,13 +255,16 @@ export class Room {
     if (!Number.isFinite(duration) || duration <= 0) throw new RangeError('Invalid duration');
     this.wantsPlay = false;
     this.freeze('load');
+    this.abandoned = false;
     this.duration = duration;
     this.position = 0;
     return { snapshot: this.snapshot(), changed: true };
   }
 
-  command(id, { epoch, type, position }) {
+  command(id, { epoch, type, position, member }) {
     this.requireMember(id);
+    if (type === 'skip') return this.skip(member);
+    this.abandoned = false;
     // Pause remains effective even if the sender has not received the latest epoch.
     if (epoch !== this.epoch && type !== 'pause') return { snapshot: this.snapshot(), changed: false };
     if (this.duration === null) throw new Error('No movie selected');
@@ -180,6 +276,9 @@ export class Room {
     // still holds and asking again would only cost a round trip. The start gate
     // judges those reports like any other: fresh, buffered and aligned.
     if (type === 'play' && this.phase === 'paused') {
+      const time = this.now();
+      for (const other of this.members.values()) if (other.v2 && this.silent(other, time)) this.letCatchUp(other);
+      this.stuck = [];
       Object.assign(this, { wantsPlay: true, cause: type, phase: 'buffering' });
       this.epoch++;
       this.tick();
@@ -192,8 +291,10 @@ export class Room {
     return { snapshot: this.snapshot(), changed: true };
   }
 
-  report(id, { epoch, sequence, position, bufferedUntil, bufferedStart = null, ready, ackStartsAt = null, blockers = null, failure = null, rtt = null }) {
+  report(id, { epoch, sequence, position, bufferedUntil, bufferedStart = null, coverUntil = null, switching = false, ready, ackStartsAt = null, blockers = null, failure = null, rtt = null }) {
     const member = this.requireMember(id);
+    if (this.silent(member, this.now())) member.returning = true;
+    member.heardAt = this.now();
     if (epoch !== this.epoch || !Number.isSafeInteger(sequence) || sequence <= member.sequence) {
       return { snapshot: this.snapshot(), changed: false,
         rejected: epoch !== this.epoch ? 'stale-epoch' : 'stale-sequence' };
@@ -206,6 +307,7 @@ export class Room {
     const bound = (this.duration ?? Infinity) + 1;
     if (!Number.isFinite(position) || position < 0 || position > bound ||
       (bufferedStart !== null && (!Number.isFinite(bufferedStart) || bufferedStart < 0 || bufferedStart > bound)) ||
+      (coverUntil !== null && !Number.isFinite(coverUntil)) || !(typeof switching === 'boolean' || Number.isSafeInteger(switching)) ||
       !Number.isFinite(bufferedUntil) || bufferedUntil < position || bufferedUntil > bound || typeof ready !== 'boolean' ||
       (ackStartsAt !== null && ackStartsAt !== this.startsAt) ||
       (blockers !== null && (!Array.isArray(blockers) || blockers.length > 12 || blockers.some(name => typeof name !== 'string' || name.length > 40))) ||
@@ -213,9 +315,19 @@ export class Room {
       throw new RangeError('Invalid playback report');
     }
     member.sequence = sequence;
-    member.report = { position, bufferedUntil, bufferedStart, ready, ackStartsAt, receivedAt: this.now(),
+    member.lastPosition = position;
+    // A number per change: each one has its own five seconds.
+    if (!switching) member.switchingAt = null;
+    else if (member.switching !== switching || member.switchingAt === null) member.switchingAt = this.now();
+    member.switching = switching;
+    member.report = { position, bufferedUntil, bufferedStart, coverUntil, ready, ackStartsAt, receivedAt: this.now(),
       rtt: Number.isFinite(rtt) && rtt >= 0 ? rtt : null,
       blockers: blockers?.map(cleanText) ?? null, failure: failure === null ? null : cleanText(failure) };
+    // Back from a silence and not in step yet (a phone that was locked, a film moved meanwhile):
+    // it catches up, as long as somebody else is there to watch.
+    if (member.returning && member.v2 && !member.catching && this.phase === 'playing' && !ready &&
+      [...this.members].some(([other, { connected, catching }]) => other !== id && connected && !catching)) this.letCatchUp(member);
+    member.returning = false;
     return this.tick();
   }
 
@@ -230,21 +342,29 @@ export class Room {
       this.freeze('end');
       return this.outcome(mark);
     }
-    const reports = [...this.members.values()].map(member => member.report);
-    const healthy = (report, reserve) => this.healthy(report, reserve, position, time);
+    // Somebody gone silent while the room waits holds nobody back, unless it was waiting for them.
+    if (this.phase !== 'playing') {
+      for (const [id, member] of this.members) if (member.v2 && !member.catching && this.silent(member, time) && !this.stuck.some(other => other.id === id)) this.letCatchUp(member);
+    }
+    this.settle(position, time);
+    const counted = this.counted();
     if (this.phase === 'playing') {
-      const stuck = [...this.members.keys()].map(id => ({ id, ...this.memberStatus(id) })).filter(member => member.waiting);
-      if (stuck.length) this.freeze(cause ?? stuck[0].reason ?? 'unknown', stuck);
+      const stuck = counted.map(([id]) => ({ id, ...this.memberStatus(id) })).filter(member => member.waiting);
+      if (stuck.length) {
+        this.abandoned = !counted.some(([, member]) => member.connected);
+        this.freeze(cause ?? stuck[0].reason ?? 'unknown', stuck);
+      }
       // The ack only proves a member armed its start timer. A slow link (Seoul on 4G) can land it after the start
       // itself, which is harmless: the member still starts on time or catches up through drift correction. Waiting
       // until after the start keeps one slow member from restarting the room in a loop. The deadline counts from the
       // announcement: a link that slowed down since it was measured gets the same time however short the lead was.
-      else if (time >= this.ackBy && !reports.every(report => report.ackStartsAt === this.startsAt)) {
-        this.freeze('no-ack', [...this.members].filter(([, { report }]) => report.ackStartsAt !== this.startsAt)
-          .map(([id]) => ({ id, ...this.memberStatus(id), reason: 'no-ack' })));
+      // Only for an older page: the others catch a late start up by themselves.
+      else if (time >= this.ackBy) {
+        const late = counted.filter(([, { v2, report }]) => !v2 && report.ackStartsAt !== this.startsAt);
+        if (late.length) this.freeze('no-ack', late.map(([id]) => ({ id, ...this.memberStatus(id), reason: 'no-ack' })));
       }
-    } else if (this.wantsPlay && this.duration !== null && reports.length &&
-      reports.every(report => healthy(report, this.minBuffer) && this.aligned(report, position))) {
+    } else if (this.wantsPlay && this.duration !== null && counted.length &&
+      counted.every(([, member]) => this.healthy(member, this.minBuffer, position, time) && this.aligned(member.report, position))) {
       this.phase = 'playing';
       this.startsAt = time + this.lead();
       this.ackBy = time + this.startDelay + 500;

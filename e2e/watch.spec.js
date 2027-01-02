@@ -1108,13 +1108,19 @@ test('a voice prise survives member journeys and member failures pause the room'
     } else {
       test.info().annotations.push({ type: 'skip', description: 'trusted-touch mic activation needs CDP-grade input, chromium-only pass' });
     }
-    // A member that loses its network stops and says so on the offline event, without asking
-    // for a pause; the room freezes as soon as it hears it or the reports go stale
-    // (reportTimeout), and the host follows. Both directions are the contract.
+    // A member that loses its network plays on with what it holds, and says so on the edge of
+    // the picture; the room relies on it and the host goes on too. Its transport does nothing
+    // meanwhile. Back online, nobody has to click.
     await b.setOffline(true);
-    await expect.poll(() => guest.locator('#video').evaluate(video => video.paused)).toBe(true);
-    await expect(guest.locator('#buffering-label')).toContainText('연결이 끊겨');
-    await expect.poll(() => host.locator('#video').evaluate(video => video.paused), { timeout: 10_000 }).toBe(true);
+    await expect(guest.locator('#playback-banner')).toContainText('연결이 끊겼지만');
+    await expect(guest.locator('#buffering-overlay')).toBeHidden();
+    await guest.evaluate(() => window.player.command('pause'));
+    await expect(guest.locator('#playback-banner')).toContainText('오프라인');
+    await guest.waitForTimeout(3500);
+    for (const page of [host, guest]) expect(await flowingTime(page)).toBeGreaterThan(0);
+    await b.setOffline(false);
+    await expect(guest.locator('#playback-banner')).toBeHidden({ timeout: 15_000 });
+    for (const page of [host, guest]) await expect.poll(() => flowingTime(page)).toBeGreaterThan(0);
     const contextLost = await host.locator('.color-canvas').evaluate(canvas => {
       const extension = canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context');
       if (!extension) return false;

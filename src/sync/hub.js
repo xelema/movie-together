@@ -12,6 +12,8 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 const VOICE_FRAME = 960, VOICE_TEXT_MAX = 2000, VOICE_FRAME_RATE = 100;
 // A film paused this recently is still an evening under way: a deployment waits for it.
 const PAUSE_COUNTS_MS = 30 * 60_000;
+// A command older than this on arrival is no longer what anybody wants.
+const COMMAND_MAX_MS = 5000;
 const GATE_WINDOW = 8, GATE_MIN_SPEECH = 2;
 const HANGUL = /\p{Script=Hangul}/u;
 const HANGUL_ALL = /\p{Script=Hangul}/gu;
@@ -105,7 +107,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     ...(room.voice ? { voice: room.voice } : {}), ...(room.webcam ? { webcam: room.webcam } : {}),
     state: snapshot, movie,
     sync: { minBuffer: room.engine.minBuffer, lowBuffer: room.engine.lowBuffer },
-    members: details ? members : members.map(({ id, name, waiting, absent }) => ({ id, name, waiting, absent })),
+    members: details ? members : members.map(({ id, name, waiting, absent, catching }) => ({ id, name, waiting, absent, catching })),
   });
 
   const state = (room, { details = true } = {}) =>
@@ -138,12 +140,12 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     for (const member of members) {
       const signature = member.waiting
         ? `waiting ${member.reason}${member.blockers?.length ? ` (${member.blockers.join(', ')})` : ''}${member.failure ? ` [${member.failure}]` : ''}`
-        : 'ready';
+        : member.catching ? 'catching up' : 'ready';
       if (room.logged.get(member.id) !== signature) {
         room.logged.set(member.id, signature);
         console.log(`[room ${room.tag}] ${member.id}: ${signature}` +
           (member.waiting ? ` buffered ${fmt1(member.buffered)}/${fmt1(member.needed)}` : ''));
-        record(room, { type: 'member', member: member.id, waiting: member.waiting,
+        record(room, { type: 'member', member: member.id, waiting: member.waiting, catching: member.catching,
           reason: member.reason, blockers: member.blockers, failure: member.failure,
           buffered: member.buffered, needed: member.needed });
       }
@@ -454,7 +456,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     const id = randomUUID();
     const room = { id, tag: id.slice(0, 8), code, expires: Date.now() + (probe ? 10 * 365 * 86400_000 : settings.get('ttlHours') * 3600_000), movieId,
       engine: new Room({ ...thresholds, reportTimeout: settings.get('reportTimeout') * 1000,
-        startDelay: settings.get('startDelay') * 1000 }), clients: new Set(),
+        startDelay: settings.get('startDelay') * 1000, outageMax: settings.get('outageMax') * 1000 }), clients: new Set(),
       // Who is in the room, by member: name, session, seat, and the socket they are on now.
       // `ws` is null while they are cut off and their seat is kept.
       people: new Map(), outageMax: settings.get('outageMax') * 1000,
@@ -543,11 +545,21 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     for (const client of room.clients) if (client.readyState === WebSocket.OPEN && !client.superseded) client.send(left);
     record(room, { type: 'webcam', kind: 'peer-left', from: person.id });
   };
-  const depart = (room, person) => { forget(room, person); peerLeft(room, person); if (rooms.has(room.id)) broadcast(room); };
+  // The same person in another tab, still there.
+  const elsewhere = (room, person) => [...room.people.values()].some(other => other !== person && other.session === person.session && other.ws);
+  // The film stops for a departure, but not when its viewer is still here in another tab, nor
+  // for somebody the room had already gone on without.
+  const depart = (room, person) => {
+    const unnoticed = elsewhere(room, person) || (!person.ws && room.engine.members.get(person.id)?.catching && room.clients.size > 0);
+    forget(room, person, { superseded: !!unnoticed });
+    peerLeft(room, person);
+    if (rooms.has(room.id)) broadcast(room);
+  };
   const cutOff = (room, person) => {
     // A dead network closes nothing: the sweep noticed it, some time after the last word heard.
     const kept = Math.max(0, room.outageMax - (Date.now() - person.ws.heardAt));
     Object.assign(person, { ws: null, absentAt: Date.now() });
+    if (room.engine.members.has(person.id)) room.engine.absent(person.id, { aside: elsewhere(room, person) });
     record(room, { type: 'seat', kind: 'kept', member: person.id, ms: kept });
     person.expiry = setTimeout(() => {
       record(room, { type: 'seat', kind: 'expired', member: person.id });
@@ -557,13 +569,13 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     if (rooms.has(room.id)) broadcast(room);
   };
   // The old socket may still be open on this side: from now on nothing it says or does counts.
-  const sitDown = (room, person, ws) => {
+  const sitDown = (room, person, ws, at) => {
     const old = person.ws;
     if (old) { old.replaced = true; if (room.utterance?.ws === old) releaseUtterance(room, room.utterance, 'aborted:disconnect'); room.clients.delete(old); old.terminate(); }
     clearTimeout(person.expiry);
     record(room, { type: 'seat', kind: 'resumed', member: person.id, ms: person.absentAt ? Date.now() - person.absentAt : 0 });
     Object.assign(person, { ws, absentAt: null });
-    room.engine.resume(person.id);
+    room.engine.resume(person.id, at);
   };
   const attach = server => server.on('upgrade', (request, socket, head) => {
     const refuse = status => { socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`); socket.destroy(); };
@@ -615,14 +627,20 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       // close paused the séance. It leaves the engine now, without touching
       // wantsPlay; a second tab that is really alive is readmitted by its next message.
       // That guess is only needed for an older page: a seat says by itself who comes back.
-      if (back) sitDown(room, back, ws);
+      const at = url.searchParams.get('at');
+      if (back) sitDown(room, back, ws, at ? Number(at) : undefined);
       else {
         if (!v2) for (const other of room.clients) if (other.session === session && !other.superseded && !other.v2) supersede(room, other);
         // A page that was reloaded, or whose tab was restored: it takes the place it had left.
-        for (const other of [...room.people.values()]) if (other.session === session && !other.ws) forget(room, other, { superseded: true });
+        let from = null;
+        for (const other of [...room.people.values()]) if (other.session === session && !other.ws) {
+          from = room.engine.members.get(other.id)?.lastPosition ?? null;
+          forget(room, other, { superseded: true });
+        }
         room.people.set(id, person);
+        room.engine.join(id, { v2, from });
       }
-      room.clients.add(ws); if (!back) room.engine.join(id, { v2 }); room.seenMembers.add(id);
+      room.clients.add(ws); room.seenMembers.add(id);
       room.memberSessions.set(id, session);
       // The client derives its cadence and buffer targets from these thresholds:
       // shipping them keeps the timing contract explicit instead of hardcoded twice.
@@ -730,6 +748,11 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
             // Ordinary buffer reports share the ticker, transitions are sent immediately.
             if (!outcome.changed) return;
           } else if (message.type === 'command') {
+            // Held back by a network that froze, then delivered: the moment it was meant for is gone.
+            if (Number.isFinite(message.at) && performance.now() - message.at > COMMAND_MAX_MS) {
+              record(room, { type: 'command', member: id, cmd: message.command, pos: message.position, epoch: message.epoch, result: 'late' });
+              return;
+            }
             let outcome;
             try { outcome = room.engine.command(id, { ...message, type: message.command }); }
             catch (error) {
@@ -738,7 +761,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
               throw error;
             }
             record(room, { type: 'command', member: id, cmd: message.command,
-              pos: message.position, epoch: message.epoch, result: outcome.changed ? 'applied' : 'stale-epoch' });
+              pos: message.position, epoch: message.epoch, target: message.member, result: outcome.changed ? 'applied' : 'stale-epoch' });
           } else throw new Error('Message inconnu.');
           broadcast(room);
         } catch (error) {

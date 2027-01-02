@@ -40,8 +40,8 @@ export const fetchBytes = (url, signal) => new Promise((resolve, reject) => {
 });
 
 export class Reserve {
-  constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, parallel = PARALLEL, maxParallel = PARALLEL, now = () => performance.now(), onArrival }) {
-    Object.assign(this, { fragments, fetch, budget, ahead, parallel, maxParallel, now, onArrival });
+  constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, parallel = PARALLEL, maxParallel = PARALLEL, now = () => performance.now(), onArrival, current = () => null }) {
+    Object.assign(this, { fragments, fetch, budget, ahead, parallel, maxParallel, now, onArrival, current });
     this.entries = new Map();
     this.anchors = {};
     this.urgent = 0;
@@ -61,6 +61,23 @@ export class Reserve {
       total += list[i].duration;
     }
     return total;
+  }
+
+  // Media time up to which every track goes on from `end` with ready segments alone. A missing
+  // one stops it there, and so does the one hls.js is loading itself: it is in neither place yet.
+  coverage(end) {
+    let until = Infinity;
+    for (const type of KINDS) {
+      const anchor = this.anchors[type], list = anchor && this.fragments(type, anchor.level);
+      if (!list?.length) continue;
+      // Another language was just chosen: what is held of the last one covers nothing.
+      if (![null, anchor.level].includes(this.current(type))) return end;
+      let cursor = end;
+      let i = list.findIndex(frag => frag.start + frag.duration > end + 0.1);
+      for (; i >= 0 && i < list.length && list[i].start <= cursor + 0.1 && this.entries.get(list[i].url)?.data; i++) cursor = list[i].start + list[i].duration;
+      until = Math.min(until, cursor);
+    }
+    return until === Infinity ? end : until;
   }
 
   // hls.js wants this fragment now: hand over what the reserve holds (ready or

@@ -345,6 +345,8 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
     // server and may never have stopped: only a dead link is made again.
     if (event.action === 'peer-resumed' || event.action === 'resumed') {
       if (event.from) peerId = event.from;
+      // Switched on or off during the cut, the camera was announced to nobody.
+      if (event.action === 'resumed') { announcedFor = `${player.memberId}|${peerId}`; send({ action: 'status', active: !!stream }); }
       if (pc && !['failed', 'disconnected', 'closed'].includes(pc.connectionState)) return;
       if (stream) await renegotiate(); else if (peerActive) watchPeer();
       return;
