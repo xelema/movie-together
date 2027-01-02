@@ -1,6 +1,7 @@
 import { ColorRenderer, colorNeedsRenderer, nativeHdrPipeline } from './color-renderer.js';
 import { codecPlayable, createBackend, supportsMime } from './backends.js';
-import { INTERNAL_EVENT_MS, SEEK_SETTLE_MS, HEAD_GAP, selfCaused, roomTarget, decide, playableSpan, readyBlockers, canBegin, subtitleFontSize, shownSubtitleTrack, reviveSubtitleCues } from './sync-core.js';
+import { isTv } from './device.js';
+import { INTERNAL_EVENT_MS, SEEK_SETTLE_MS, HEAD_GAP, SPEED_CHECK_MS, speedObeyed, selfCaused, roomTarget, decide, playableSpan, readyBlockers, canBegin, subtitleFontSize, shownSubtitleTrack, reviveSubtitleCues } from './sync-core.js';
 
 // A socket not seen empty for this long is frozen: reports wait for it to drain.
 const SOCKET_STALL_MS = 1000;
@@ -61,12 +62,13 @@ export class SyncPlayer {
     this.clock = new Clock(); this.sequence = 0; this.activated = false; this.disposed = false;
     this.lastMessage = 0; this.lastEpoch = -1; this.internalUntil = 0; this.pendingPauses = 0; this.pendingPlays = 0;
     this.waitingAt = null; this.stallAt = null;
+    this.rateWorks = true; this.holdUntil = null;
     this.retries = 0; this.listeners = []; this.observers = [];
     // Defaults until the room publishes its sync policy in welcome.
     this.sync = { minBuffer: 8, lowBuffer: 3, tickMs: 200, startDelay: 1000 };
     this.silenceMs = 1500; this.bufferSeconds = 30; this.reportEveryMs = 200;
     // The element says it has nothing to show. The report decides whether the room must know.
-    this.listen(video, 'waiting', () => { this.waitingAt = video.currentTime; if (this.state?.phase === 'playing' && this.serverTime() >= this.state.startsAt) this.report(); });
+    this.listen(video, 'waiting', () => { this.waitingAt = video.currentTime; this.speed = null; if (this.state?.phase === 'playing' && this.serverTime() >= this.state.startsAt) this.report(); });
     for (const event of ['playing', 'emptied']) this.listen(video, event, () => { this.waitingAt = null; });
     this.listen(video, 'canplay', () => {
       this.recovering = false;
@@ -146,6 +148,9 @@ export class SyncPlayer {
     // monitors re-runs the native-HDR vs shader decision.
     this.hdrScreen = matchMedia('(dynamic-range: high)');
     this.listen(this.hdrScreen, 'change', () => this.updateColorPath());
+    // Some devices only have HDR on the plane their video goes to.
+    this.hdrVideo = matchMedia('(video-dynamic-range: high)');
+    this.listen(this.hdrVideo, 'change', () => this.updateColorPath());
     this.interval = setInterval(() => { this.reconcile(); this.report(); }, 200);
     this.pinger = setInterval(() => this.ping(), 2000);
     // Journalisation : résumé de l'horloge toutes les cinq secondes, lu par la
@@ -456,6 +461,8 @@ export class SyncPlayer {
     if (this.video.paused) this.pendingPauses++; else this.pendingPlays++;
   }
   pauseLocal() {
+    // Whatever stops the element now has its own way to start it again.
+    this.holdUntil = null;
     this.internalUntil = performance.now() + INTERNAL_EVENT_MS;
     if (!this.video.paused) { this.pendingPauses++; this.video.pause(); }
     if (this.video.playbackRate !== 1) this.video.playbackRate = 1;
@@ -556,9 +563,12 @@ export class SyncPlayer {
   updateColorPath() {
     const color = this.rendition?.color;
     if (!color || !colorNeedsRenderer(color)) { this.setShader(false); return; }
-    // An engine that does not know the dynamic-range query (older TV browsers) says nothing about the
-    // screen: it goes through the decoder probe like an HDR screen instead of the 4K shader a weak SoC cannot hold.
-    const sdrScreen = !this.hdrScreen.matches && this.hdrScreen.media !== 'not all';
+    // No TV can hold the shader at 4K, whatever it answers about its screen or its decoder: it
+    // would stutter for the whole film. Its own pipeline presents HDR, or maps it itself.
+    if (isTv() && !this.forceShader) { this.setShader(false); return; }
+    // An engine that does not know the dynamic-range query says nothing about the screen: it goes
+    // through the decoder probe like an HDR screen.
+    const sdrScreen = !this.hdrScreen.matches && !this.hdrVideo?.matches && this.hdrScreen.media !== 'not all';
     if (this.forceShader || sdrScreen || this.hdrPipeline === false) { this.setShader(true); return; }
     if (this.hdrPipeline === true) { this.setShader(false); return; }
     if (this.probing) return;
@@ -685,8 +695,10 @@ export class SyncPlayer {
       bufferedStart: playableSpan(timeRanges(this.video.buffered), this.target() + this.offset)?.start ?? 0,
       target: this.target() + this.offset, serverNow: this.serverTime(),
       activated: this.activated, scheduled: this.scheduled, rate: this.video.playbackRate,
+      rateWorks: this.rateWorks, bufferedUntil: bufferEnd(this.video), holding: this.holding(),
     });
     if (action.pause) this.pauseLocal();
+    if (action.hold) this.hold(action.hold);
     if (action.seekTo !== undefined) this.seekLocal(action.seekTo);
     if (action.scheduleStart) {
       clearTimeout(this.startTimer); this.scheduled = this.state.startsAt;
@@ -698,10 +710,42 @@ export class SyncPlayer {
     if (action.reportUnready) this.report(false);
     const rate = action.rate ?? (action.normalizeRate ? 1 : undefined);
     if (rate !== undefined && this.video.playbackRate !== rate) this.video.playbackRate = rate;
+    this.checkSpeed();
     // A track whose cues were unscheduled stays silent forever without a
     // periodic poke: cuechange cannot fire on cues that never activate.
     const keep = this.subtitleChoice < 0 ? null : shownSubtitleTrack(Array.from(this.video.textTracks), this.subtitleChoice);
     if (keep) reviveSubtitleCues(keep, this.video.currentTime);
+  }
+  // Measured over each correction long enough to tell. A seek, a stall or a new speed starts
+  // the measure again. The verdict, once bad, holds for the séance.
+  checkSpeed() {
+    const { video } = this, now = performance.now(), rate = video.playbackRate;
+    if (!this.rateWorks) return;
+    if (rate === 1 || video.paused) { this.speed = null; return; }
+    if (video.seeking || video.readyState < 3 || this.waitingAt !== null || this.speed?.rate !== rate) { this.speed = { rate, at: now, from: video.currentTime }; return; }
+    const elapsed = now - this.speed.at;
+    if (elapsed < SPEED_CHECK_MS) return;
+    const progress = (video.currentTime - this.speed.from) / (elapsed / 1000);
+    const obeyed = speedObeyed(rate, progress);
+    // One bad measure can be a hiccup too short to be seen here. Two in a row are the device.
+    this.deafMeasures = obeyed ? 0 : (this.deafMeasures ?? 0) + 1;
+    this.rateWorks = this.deafMeasures < 2;
+    if (!obeyed || this.speedTold === undefined) this.emit('speed', { asked: rate, got: Math.round(progress * 1000) / 1000, works: this.rateWorks });
+    this.speedTold = true; this.speed = null;
+    if (!this.rateWorks) video.playbackRate = 1;
+  }
+  // A pause nobody hears of: the element stands still until the room has caught up.
+  hold(seconds) {
+    this.pauseLocal();
+    this.holdUntil = performance.now() + seconds * 1000;
+    setTimeout(() => { if (!this.disposed) this.reconcile(); }, seconds * 1000);
+  }
+  holding() {
+    if (this.holdUntil === null) return false;
+    if (performance.now() < this.holdUntil) return true;
+    this.holdUntil = null;
+    if (this.state?.phase === 'playing' && this.video.paused) { this.internalUntil = performance.now() + INTERNAL_EVENT_MS; this.video.play().catch(() => {}); }
+    return false;
   }
   async begin() {
     this.startTimer = null;
@@ -760,7 +804,7 @@ export class SyncPlayer {
       recovering: this.recovering, activated: this.activated, clockReady: this.clock.ready,
       hidden: document.hidden, online: navigator.onLine !== false,
       silent: performance.now() - this.lastMessage >= this.silenceMs,
-      seeking: this.video.seeking, readyState: this.video.readyState, paused: this.video.paused,
+      seeking: this.video.seeking, readyState: this.video.readyState, paused: this.video.paused && this.holdUntil === null,
       ...this.stall(now), ahead: bufferEnd(this.video) - this.video.currentTime, lowBuffer: this.sync.lowBuffer,
       position, target: this.target(), serverNow: this.serverTime(),
     });

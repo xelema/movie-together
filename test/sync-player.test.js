@@ -542,6 +542,41 @@ test('a hidden tab whose timers sleep still answers the room and starts with it'
   assert.equal(video.paused, false);
 });
 
+test('one hiccup does not condemn playback speed, a device deaf to it is found out', async t => {
+  const advance = virtualTime(t);
+  const { video, create } = fakeDom(t);
+  const { player } = create();
+  inStep(player, video);
+  clearInterval(player.interval);
+  const run = async (rate, seconds, lost = 0) => {
+    video.playbackRate = rate;
+    for (let i = 0; i < seconds * 5; i++) { player.checkSpeed(); await advance(200); video.currentTime += 0.2 * rate; }
+    video.currentTime -= lost; player.checkSpeed();
+  };
+  // 100 ms lost between two looks, in one measure out of three.
+  await run(1.04, 4.8, 0.1); await run(1.04, 11);
+  assert.equal(player.rateWorks, true);
+  video.playbackRate = 1; player.checkSpeed();
+  const deaf = async seconds => { video.playbackRate = 1.04; for (let i = 0; i < seconds * 5; i++) { player.checkSpeed(); await advance(200); video.currentTime += 0.2; } };
+  await deaf(6); assert.equal(player.rateWorks, true);
+  await deaf(6); assert.equal(player.rateWorks, false);
+  assert.equal(video.playbackRate, 1);
+});
+
+test('a pause asked for during a local hold is not undone when the hold ends', async t => {
+  const advance = virtualTime(t);
+  const { video, create } = fakeDom(t);
+  const { player } = create();
+  inStep(player, video); clearInterval(player.interval);
+  player.hold(1.5);
+  assert.equal(video.paused, true);
+  player.seek(50);
+  await advance(100); player.lastMessage = performance.now();
+  assert.equal(player.holdUntil, null);
+  assert.equal(player.holding(), false);
+  assert.equal(video.paused, true);
+});
+
 test('a seek the browser lost is made again, while one still waiting for its film is left alone', async t => {
   const advance = virtualTime(t);
   const { video, hold } = fakeDom(t);

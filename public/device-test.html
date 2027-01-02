@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark"><title>Movie Together</title>
+  <link rel="icon" href="/favicon.png" type="image/png">
+  <link rel="stylesheet" href="/fonts/fonts.css"><link rel="stylesheet" href="/style.css">
+  <script src="/vendor/hls.js?v=1.7.5" defer></script><script type="module" src="/device-test.js"></script>
+</head>
+<body>
+  <main id="device-page">
+    <h1 data-fr="Test de cet appareil" data-ko="이 기기 테스트" data-vi="Kiểm tra thiết bị này"></h1>
+    <p id="intro" data-fr="Trois minutes environ. Laissez la page ouverte, le film du test est muet." data-ko="약 3분 걸립니다. 페이지를 열어 두세요. 테스트 영상은 소리가 나지 않습니다." data-vi="Khoảng ba phút. Hãy để trang mở, phim thử không có tiếng."></p>
+    <button id="run" type="button" autofocus data-fr="Lancer le test" data-ko="테스트 시작" data-vi="Bắt đầu"></button>
+    <p id="step" role="status" aria-live="polite"></p>
+    <video id="test-video" muted playsinline></video>
+    <ol id="results"></ol>
+    <button id="run-risky" class="ghost" type="button" hidden data-fr="Test facultatif : mémoire et stockage" data-ko="선택 테스트: 메모리와 저장 공간" data-vi="Kiểm tra thêm: bộ nhớ và lưu trữ"></button>
+  </main>
+</body>
+</html>

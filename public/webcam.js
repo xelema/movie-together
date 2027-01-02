@@ -4,6 +4,7 @@
 // JSON. Aucun son n'est capturé (audio: false) pour préserver la fidélité du
 // film, et chaque piste est arrêtée proprement pour que le voyant s'éteigne.
 import { getUserMedia } from './media-permission.js';
+import { isTv } from './device.js';
 
 const DEFAULT_ICE_SERVERS = [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
@@ -16,7 +17,8 @@ const STATE_NAMES = {
 };
 const MIN_W = 140, MIN_H = 105, MAX_W = 480, MAX_H = 360;
 
-export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timing, iceServers, welcome }) {
+// A TV decodes one video at a time: `tv` shows who has a camera on, never its picture.
+export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timing, iceServers, welcome, tv = isTv() }) {
   const stage = overlay.parentElement;
   const body = overlay.querySelector('.webcam-body') || overlay;
   let remote = overlay.querySelector('#webcam-remote-video');
@@ -53,6 +55,7 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
 
   let state = 'idle', stream = null, pc = null, peerId = null, disposed = false;
   let makingOffer = false, ignoreOffer = false, dismissed = false, peerActive = false;
+  let peerLabel = '';
   let note = '', noteTimer = null, savedHeight = '', announcedFor = null;
   let pendingCandidates = [];
   let customIceServers = Array.isArray(iceServers) && iceServers.length
@@ -120,7 +123,8 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
   const render = () => {
     const live = Boolean(remote?.srcObject);
     if (dot) dot.dataset.live = String(live);
-    placeholder.textContent = live ? '' : note || (peerActive ? label('En attente de la caméra…') : '');
+    placeholder.textContent = live ? '' : note || (!peerActive ? '' : tv ? peerLabel : label('En attente de la caméra…'));
+    if (tv) overlay.dataset.tv = '';
     overlay.hidden = dismissed || (!live && !stream && !placeholder.textContent);
     // When remote is not live but local camera is active, enlarge local preview to fill overlay
     const solo = Boolean(stream && !live);
@@ -251,6 +255,11 @@ export function attachWebcam({ toggle, overlay, player, t, label, onEvent, timin
     if (!event) return resetRemote(true);
     if (Array.isArray(event.webcam?.iceServers) && event.webcam.iceServers.length) {
       customIceServers = event.webcam.iceServers;
+    }
+    if (tv) {
+      if (event.action === 'status') { peerActive = !!event.active; peerLabel = event.name ?? ''; dismissed = false; render(); }
+      if (event.action === 'peer-left') { peerActive = false; render(); }
+      return;
     }
     if (event.action === 'signal') {
       peerId = event.from;

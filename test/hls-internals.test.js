@@ -24,7 +24,9 @@ test('[F10] every private part of hls.js the application relies on is still ther
 
 test('[F10] the page asks for the installed version of hls.js, so a cached older one is never used', async () => {
   const { version } = JSON.parse(await readFile(new URL('../node_modules/hls.js/package.json', import.meta.url), 'utf8'));
-  const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-  assert.deepEqual([...html.matchAll(/\/vendor\/hls\.js[^"]*/g)].map(match => match[0]), [`/vendor/hls.js?v=${version}`]);
+  for (const page of ['index.html', 'device-test.html']) {
+    const html = await readFile(new URL(`../public/${page}`, import.meta.url), 'utf8');
+    assert.deepEqual([...html.matchAll(/\/vendor\/hls\.js[^"]*/g)].map(match => match[0]), [`/vendor/hls.js?v=${version}`], page);
+  }
   assert.equal(loadHls().version, version);
 });

@@ -46,7 +46,7 @@ de téléchargement.
 | Règle | Valeur |
 | --- | --- |
 | Horizon | 300 s au-delà du dernier segment demandé par hls.js |
-| Budget mémoire | 768 Mio si `deviceMemory` vaut 8, 384 Mio à 4 ou inconnu (Firefox, Safari), 96 Mio à 2, coupée en dessous |
+| Budget mémoire | 768 Mio si `deviceMemory` vaut 8, 384 Mio à 4 ou inconnu (Firefox, Safari), 96 Mio à 2 ou sur une TV, 32 Mio en dessous |
 | Priorité | Un segment que hls.js charge lui-même (départ, seek hors réserve) passe seul, la réserve attend |
 | Seek | Ce qui sort de la nouvelle fenêtre est abandonné, un seek dans la réserve est immédiat |
 | Erreur | Le segment est oublié, le chargeur patient de `public/backends.js` le redemande sans fin, la réserve attend 5 s |

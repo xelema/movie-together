@@ -24,7 +24,7 @@ const setup = ({ budget = 100 * MB, ahead = 300, parallel = 2, size = MB } = {})
   return { reserve, lists, pending, finish, advance: ms => { clock += ms; } };
 };
 
-test('reserveBudget scales with device memory and stays off on tiny devices', () => {
+test('reserveBudget scales with device memory, stays small on a TV and is never nothing', () => {
   assert.equal(reserveBudget(undefined), 384 * MB);
   assert.equal(reserveBudget(undefined, false), 384 * MB);
   assert.equal(reserveBudget(undefined, true), 128 * MB);
@@ -32,7 +32,10 @@ test('reserveBudget scales with device memory and stays off on tiny devices', ()
   assert.equal(reserveBudget(8, true), 768 * MB);
   assert.equal(reserveBudget(4), 384 * MB);
   assert.equal(reserveBudget(2), 96 * MB);
-  assert.equal(reserveBudget(1), 0);
+  assert.equal(reserveBudget(1), 32 * MB);
+  assert.equal(reserveBudget(undefined, true, true), 96 * MB);
+  assert.equal(reserveBudget(8, false, true), 96 * MB);
+  assert.equal(reserveBudget(1, false, true), 32 * MB);
 });
 
 test('the reserve fetches past what hls.js asked for, in time order across tracks', async () => {

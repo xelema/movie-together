@@ -1103,8 +1103,8 @@ test('a voice prise survives member journeys and member failures pause the room'
     } else {
       test.info().annotations.push({ type: 'skip', description: 'trusted-touch mic activation needs CDP-grade input, chromium-only pass' });
     }
-    // A member that loses its network pauses itself on the offline event; the room
-    // freezes as soon as its pause command lands or its report goes stale
+    // A member that loses its network stops and says so on the offline event, without asking
+    // for a pause; the room freezes as soon as it hears it or the reports go stale
     // (reportTimeout), and the host follows. Both directions are the contract.
     await b.setOffline(true);
     await expect.poll(() => guest.locator('#video').evaluate(video => video.paused)).toBe(true);

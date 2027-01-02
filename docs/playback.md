@@ -523,6 +523,38 @@ Un membre qui n'est plus prêt pendant la lecture fige la séance pour tous. Le 
   salle, eux, arrivent toujours : ils déclenchent le rapport, la mesure d'horloge et le départ
   que les minuteries auraient dû lancer.
 
+## Sur une TV
+
+`isTv()` (`public/device.js`) lit l'agent utilisateur réel : `Web0S`, `Tizen`, `SmartTV`. Jamais
+l'année du modèle, LG met à jour ses TV depuis 2022. `localStorage.movieTv` vaut `on` ou `off`
+pour corriger une erreur.
+
+- **Aucun rendu WebGL**, quoi que la TV dise de son écran ou de son décodeur. Un film 4K HDR dans
+  le shader ralentirait toute la séance. Sa propre chaîne vidéo présente le HDR ou le convertit.
+  `hdr=shader` reste une échappatoire volontaire.
+- **Pas d'amplificateur de volume** : LG indique que `createMediaElementSource()` n'est pas pris
+  en charge, et le branchement ne se défait pas.
+- **Une seule vidéo** : la caméra de l'autre n'est pas affichée, son nom l'est.
+- **Une petite réserve, un téléchargement à la fois** : 96 Mio, 32 Mio sous 2 Go. Aucun appareil
+  n'en est privé, c'est elle qui remplit à temps un tampon de deux segments.
+
+**La vitesse se vérifie au lieu de se supposer.** La dérive se corrige en jouant à 0,96 ou 1,04, et
+LG écrit que seule la vitesse 1,0 existe. Après 5 s de correction, le lecteur compare la
+progression réelle à celle demandée. Sans effet deux fois de suite, il n'utilise plus la vitesse
+de la séance : en avance, il attend sur place. En retard, il se déplace dans ce qu'il a déjà
+chargé. La salle n'en sait rien, sauf si ce déplacement prend plus d'une seconde, ce que
+l'autotest mesure.
+
+**Autotest.** `/device-test.html`, ouvert depuis les réglages du lecteur sur une TV ou par un
+administrateur, mesure en trois minutes ce que l'appareil sait faire : réponses HDR, film tenu
+en mémoire, vitesse, déplacements, débit. Un second bouton, facultatif, essaie le stockage et la
+mémoire : la page peut en mourir, et le dit à sa visite suivante. Les résultats s'affichent et
+rejoignent le journal de la séance (`device-test`).
+
+**HDR sur un écran HDR.** `decodingInfo` n'accepte qu'un codec. La question contenait aussi le codec
+audio, donc la réponse était toujours non et tout film HDR avec du son passait par le shader,
+même sur un écran HDR.
+
 ## Départ commun
 
 Quand tous les membres sont prêts, la salle annonce une heure de départ

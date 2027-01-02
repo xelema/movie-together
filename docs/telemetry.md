@@ -115,7 +115,7 @@ entière reste sans journal.
 
 - `caps` — envoyé une fois à l'attachement : identité du poste et capacités.
   - `ua`, `uaBrands` (`navigator.userAgentData.brands`),
-    `mobile`, `platform`, `lang`, `langs`, `tz` (IANA), `tzOffset`.
+    `mobile`, `tv`, `platform`, `lang`, `langs`, `tz` (IANA), `tzOffset`.
   - `screen` : `{w, h, aw, ah, depth, orientation}`, `dpr`, `viewport` `{w, h}`.
   - `cores` (`hardwareConcurrency`), `mem` (`deviceMemory`), `touch`, `battery`
     `{level, charging}`, `jsHeap` `{used, total, limit}` (`performance.memory`),
@@ -131,7 +131,8 @@ entière reste sans journal.
   - `hlsjs` `{version, supported, mse}`, `nativeHls` (lecture HLS native).
   - `features` : `{wakeLock, pip, fullscreen, rvfc, playbackQuality, worklet,
     sab, webgpu, mediaSession}`.
-  - `color` : `{gamut, range, forcedColors, reducedMotion}`.
+  - `color` : `{gamut, range, videoRange, forcedColors, reducedMotion}` (`videoRange` :
+    `video-dynamic-range`, la plage du plan vidéo d'une TV).
   - `conn` : `{effectiveType, downlink, rtt, saveData, type}`.
   - `room` : `{probe, languages, minBuffer, lowBuffer, tickMs, startDelay,
     reportTimeout, mode}` (`mode` = `hlsjs` ou `native`).
@@ -240,6 +241,12 @@ entière reste sans journal.
   coupée (`localStorage.movieReserve = 'off'`).
 - `retrying` — un chargement du film attend le réseau : `{file, n}` (`n` : essais déjà
   faits). hls.js n'en sait rien, aucune `mediaError` ne l'accompagne.
+- `speed` : la vitesse demandée pour rattraper la salle a-t-elle un effet sur cet appareil ?
+  `{asked, got, works}` : la première mesure de la séance, puis celles qui échouent. Après deux
+  échecs de suite, `works: false` : elle n'est plus utilisée.
+- `device-test` : résultats de la page d'autotest (`/device-test.html`) : `{identity, quota,
+  speed, seekMs, playMs, link, storage, memory}`, ou `{died}` avec l'étape qui a tué la page la
+  fois d'avant.
 - `mediaError` — erreur hls.js (fatale ou non) : `{type, details, fatal, reason,
   errmsg, level, sn, start, end, bytes, ranges, sbranges, bufferLen}`.
 - `video-<événement>` — `loadedmetadata`, `loadeddata`, `canplay`, `playing`,

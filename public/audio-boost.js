@@ -1,3 +1,5 @@
+import { isTv } from './device.js';
+
 // Le volume d'un <video> plafonne à 100 % (0 dBFS) : l'échelle de l'élément ne
 // peut pas monter plus haut, et un film déjà normalisé n'a plus une seule crête
 // de marge. Un étage de gain Web Audio branché sur l'élément rouvre cette marge
@@ -25,7 +27,9 @@ export const BOOST_GESTURES = ['pointerdown', 'touchstart', 'keydown'];
 // lecteur HLS natif ne se route déjà pas de façon fiable. Un appareil Apple garde
 // donc le son intact, à son plafond, plutôt qu'un film qu'on ne pourrait plus
 // baisser. Le jour où WebKit se conforme, la liste se vide et le gain revient.
-export const supportsAudioBoost = (nav = globalThis.navigator) => !/^Apple/.test(nav?.vendor ?? '');
+// LG écrit que createMediaElementSource() n'est pas pris en charge sur ses TV, et le
+// branchement ne se défait pas : une TV garde elle aussi le son de l'élément.
+export const supportsAudioBoost = (nav = globalThis.navigator) => !/^Apple/.test(nav?.vendor ?? '') && !isTv(nav);
 
 // Le graphe naît au premier geste et vit ensuite aussi longtemps que l'élément :
 // il n'y a pas de retour en arrière possible une fois la source média créée,

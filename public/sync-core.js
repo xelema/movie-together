@@ -52,10 +52,11 @@ export function roomTarget(state, serverNow) {
 //   scheduleStart  arm the start timer, firing in startIn ms (0 when the start is already due)
 //   reportUnready  send a forced not-ready report (drift too large)
 //   rate           catch up or fall back by stretching playback briefly
+//   hold           stand still for this many seconds, then go on: this member alone is ahead
 //   normalizeRate  restore playbackRate to 1
 export function decide({ activating, state, clockReady, hidden, online, silent,
   decoded, seeking, paused, currentTime, bufferedStart, target, serverNow,
-  activated, scheduled, rate }) {
+  activated, scheduled, rate, rateWorks = true, bufferedUntil = 0, holding = false }) {
   if (activating) return {};
   if (!state || !clockReady || !online || silent) return { pause: true };
   if (state.phase !== 'playing' || serverNow < state.startsAt) {
@@ -83,14 +84,26 @@ export function decide({ activating, state, clockReady, hidden, online, silent,
   // ne touche à rien. Au-delà, un micro-ajustement doux (±4%) résorbe le retard
   // sans déformation audible jusqu'à revenir sous 0.5 s. Seul un vrai
   // décrochage (> 2.5 s) déclenche une pause et un recalage de la salle.
+  if (holding) return {};
   const drift = target - currentTime;
   if (Math.abs(drift) > 2.5) return { pause: true, reportUnready: true };
   const starting = serverNow - state.startsAt < 500;
   const correcting = rate !== undefined && rate !== 1;
   const threshold = correcting ? 0.5 : (starting ? 1.5 : 1.2);
-  if (Math.abs(drift) > threshold) return { rate: drift > 0 ? 1.04 : 0.96 };
+  if (Math.abs(drift) > threshold) {
+    if (rateWorks) return { rate: drift > 0 ? 1.04 : 0.96 };
+    // The device plays at its own speed whatever it is asked. Ahead, it waits; behind, it jumps
+    // to the room, as long as that is film it already holds.
+    if (drift < 0) return { hold: -drift };
+    if (!seeking && bufferedUntil > target + 1) return { seekTo: target };
+  }
   return { normalizeRate: true };
 }
+
+// Whether the device really plays at the speed it was asked for. LG documents that its TVs only
+// know 1.0, users say their browser obeys: measured over this long, and no rule by brand.
+export const SPEED_CHECK_MS = 5000;
+export const speedObeyed = (rate, progress) => rate > 1 ? progress >= 1 + (rate - 1) / 2 : progress <= 1 - (1 - rate) / 2;
 
 // The single readiness bit a member reports: activation, clock, liveness,
 // decode progress and alignment all folded in. `readyBlockers` names each
