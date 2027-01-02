@@ -1,6 +1,7 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { INACTIVITY_MS, Reserve, fetchBytes, reserveBudget, reserveLoader } from '../public/reserve.js';
+import { SideTracks } from '../public/side-tracks.js';
 
 const MB = 1024 ** 2;
 const track = (type, level, count, duration = 4) => Array.from({ length: count }, (_, sn) =>
@@ -146,6 +147,60 @@ test('a full budget lets the past go first, then the farthest film, and keeps tw
   const tv = new Reserve({ budget: 32 * MB, parallel: 1, segmentBytes: 35 * MB, fragments: () => list, fetch: async () => new ArrayBuffer(35 * MB) });
   created.push(tv); tv.take(list[0]); tv.refill(); await settle();
   assert.deepEqual([...tv.entries.values()].map(({ frag }) => frag.sn), [1, 2]);
+});
+
+test('a language chosen during an outage plays on from what was held of it, and so does the one left', async t => {
+  const url = (level, sn) => `http://h/m/audio${level}_${sn}.m4s`, list = level => Array.from({ length: 200 }, (_, sn) => ({ url: url(level, sn), sn, level, type: 'audio', start: sn * 4, duration: 4 }));
+  const lists = [list(0), list(1)], network = { down: false }, asked = [];
+  let level = 0;
+  const fetched = address => network.down ? new Promise(() => {}) : Promise.resolve(address.endsWith('m3u8') ? new TextEncoder().encode(`#EXTM3U\n${lists[1].map(frag => `#EXTINF:4,\n${frag.url}`).join('\n')}`).buffer : new ArrayBuffer(1000));
+  const side = new SideTracks({ tracks: () => level === 0 ? ['http://h/m/one.m3u8'] : ['http://h/m/zero.m3u8'], position: () => 0, idle: () => true, now: () => 0, fetch: fetched });
+  t.after(() => side.destroy());
+  const reserve = new Reserve({ budget: 100 * MB, ahead: 240, parallel: 2, position: () => 0, fragments: (type, at) => type === 'audio' ? lists[at] : null, current: () => level, spare: (frag, data) => side.give(frag, data),
+    fetch: address => { const held = side.take(address); if (held) return Promise.resolve(held); asked.push(address); return fetched(address); } });
+  created.push(reserve);
+  const settle = async () => { for (let i = 0; i < 400; i++) await tick(); };
+  reserve.take(lists[0][0]); reserve.refill(); await side.tick(); await settle();
+  network.down = true; level = 1;
+  // hls.js reads the first one through its loader, the reserve takes the next ones over.
+  for (let sn = 0; sn < 50; sn++) {
+    side.tick();
+    const data = side.read(url(1, sn)) ?? (await Promise.race([reserve.take(lists[1][sn])?.promise, settle()]))?.data;
+    assert.ok(data, `segment ${sn} of the new language`);
+    if (!reserve.entries.has(url(1, sn))) { reserve.take(lists[1][sn]); reserve.keep(lists[1][sn], data.slice(0)); }
+    await settle();
+  }
+  level = 0; side.tick(); await settle();
+  assert.ok(side.read(url(0, 30)), 'the old language is still there');
+});
+
+test('what hls.js already has counts in the cover, even once it left the reserve', async () => {
+  // Pictures of ten seconds, sound of four: the decodable end falls inside a segment of one of them.
+  const lists = { main: track('main', 0, 60, 10), audio: track('audio', 0, 150, 4) };
+  const size = { main: 10 * MB, audio: MB / 8 };
+  const reserve = new Reserve({ budget: 96 * MB, parallel: 1, maxParallel: 1, position: () => 0, segmentBytes: size.main, fragments: type => lists[type], fetch: async address => ({ byteLength: size[address.startsWith('main') ? 'main' : 'audio'], slice() { return this; } }) });
+  created.push(reserve);
+  class Stock { constructor() { this.stats = { loading: {} }; } load(context, config, callbacks) { callbacks.onSuccess({ data: { byteLength: size[context.frag.type], slice() { return this; } } }, this.stats, context, null); } abort() {} destroy() {} }
+  const Loader = reserveLoader(Stock, reserve);
+  const give = async frag => { new Loader().load({ frag, url: frag.url }, {}, { onSuccess() {} }); for (let i = 0; i < 60; i++) await tick(); };
+  for (let i = 0; i < 3; i++) await give(lists.main[i]);
+  for (let i = 0; i < 7; i++) await give(lists.audio[i]);
+  reserve.entries.delete(lists.main[2].url); reserve.entries.delete(lists.audio[6].url);
+  // Twenty-eight seconds of sound, thirty of picture, then what the reserve holds.
+  assert.ok(reserve.seconds >= 40, `${reserve.seconds}`);
+  assert.ok(reserve.coverage(28) >= 50, `${reserve.coverage(28)}`);
+  // One hls.js is still loading is nowhere yet.
+  reserve.anchors.main = lists.main[3]; reserve.entries.delete(lists.main[3].url);
+  assert.equal(reserve.coverage(28), 30);
+});
+
+test('the smallest memory still gets two pictures ahead of sound that does not fit', async () => {
+  const lists = { main: track('main', 0, 30, 10), audio: track('audio', 0, 75, 4) };
+  const reserve = new Reserve({ budget: 32 * MB, parallel: 1, maxParallel: 1, position: () => 0, segmentBytes: 35 * MB, fragments: type => lists[type], fetch: async address => ({ byteLength: address.startsWith('main') ? 35 * MB : MB / 8 }) });
+  created.push(reserve);
+  reserve.take(lists.main[0]); reserve.take(lists.audio[0]); reserve.refill();
+  for (let i = 0; i < 200; i++) await tick();
+  assert.deepEqual([...reserve.entries.values()].filter(({ data }) => data).map(({ frag }) => frag.url).sort(), ['audio0_1', 'audio0_2', 'main0_1', 'main0_2']);
 });
 
 // A small budget against a buffer of hls.js that holds thirty seconds: what it was given used to

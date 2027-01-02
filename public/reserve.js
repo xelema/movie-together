@@ -44,8 +44,10 @@ export class Reserve {
   // this film can weigh, until one has been seen. `spent` counts what else uses the same budget.
   constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, behind = BEHIND_SECONDS, parallel = PARALLEL, maxParallel = PARALLEL,
     now = () => performance.now(), onArrival, current = () => null, position = () => this.anchors.main?.start ?? this.anchors.audio?.start ?? 0,
-    segmentBytes = 0, spent = () => 0 }) {
-    Object.assign(this, { fragments, fetch, budget, ahead, behind, parallel, maxParallel, now, onArrival, current, position, spent });
+    segmentBytes = 0, spent = () => 0, spare = () => {} }) {
+    Object.assign(this, { fragments, fetch, budget, ahead, behind, parallel, maxParallel, now, onArrival, current, position, spent, spare });
+    // The last segment of each track that hls.js received, whoever downloaded it.
+    this.delivered = {};
     this.entries = new Map();
     this.anchors = {};
     this.heaviest = { main: segmentBytes, audio: 0 };
@@ -72,6 +74,8 @@ export class Reserve {
 
   // Media time up to which every track goes on from `end` with ready segments alone. A missing
   // one stops it there, and so does the one hls.js is loading itself: it is in neither place yet.
+  // Sound and picture are not cut at the same places: `end` often falls inside a segment of one of
+  // them that hls.js has whole, and that may have left the reserve since.
   coverage(end) {
     let until = Infinity;
     for (const type of KINDS) {
@@ -81,11 +85,13 @@ export class Reserve {
       if (![null, anchor.level].includes(this.current(type))) return end;
       let cursor = end;
       let i = list.findIndex(frag => frag.start + frag.duration > end + 0.1);
-      for (; i >= 0 && i < list.length && list[i].start <= cursor + 0.1 && this.entries.get(list[i].url)?.data; i++) cursor = list[i].start + list[i].duration;
+      for (; i >= 0 && i < list.length && list[i].start <= cursor + 0.1 && (this.entries.get(list[i].url)?.data || this.has(list[i], anchor)); i++) cursor = list[i].start + list[i].duration;
       until = Math.min(until, cursor);
     }
     return until === Infinity ? end : until;
   }
+
+  has({ url, sn }, anchor) { return sn < anchor.sn || (sn === anchor.sn && this.delivered[anchor.type] === url); }
 
   // hls.js wants this fragment now: what the reserve holds of it (ready or still downloading),
   // or null when hls.js must fetch it itself. It stays in the window: the viewer may come back.
@@ -134,7 +140,12 @@ export class Reserve {
   // Out of the window, or over the budget: the past goes first, then what hls.js has already been
   // given, the oldest first, then the farthest film to come. `room` is what is about to be added.
   trim(room = 0) {
-    for (const [url, entry] of this.entries) if (!this.wanted(entry.frag)) this.drop(url, entry);
+    for (const [url, entry] of this.entries) if (!this.wanted(entry.frag)) {
+      // The language just left is worth keeping: its listener may come back to it.
+      const { type, level } = entry.frag;
+      if (type === 'audio' && entry.data && level !== this.anchors.audio?.level) this.spare(entry.frag, entry.data);
+      this.drop(url, entry);
+    }
     if (this.bytes + room <= this.budget) return true;
     const position = this.position(), all = [...this.entries.values()].sort((a, b) => a.frag.start - b.frag.start);
     // Held twice, here and in the buffer of hls.js. One still on its way is what hls.js waits for.
@@ -147,10 +158,10 @@ export class Reserve {
   }
   drop(url, entry) { this.entries.delete(url); entry.abort?.(); }
 
-  next() {
+  next(kinds = KINDS) {
     let best = null;
     const position = this.position();
-    for (const type of KINDS) {
+    for (const type of kinds) {
       const anchor = this.anchors[type], list = anchor && this.fragments(type, anchor.level);
       if (!list?.length) continue;
       for (let i = anchor.sn - list[0].sn + 1; i < list.length; i++) {
@@ -167,8 +178,8 @@ export class Reserve {
 
   // Beyond what hls.js last asked for.
   after({ type, sn }) { return sn > (this.anchors[type]?.sn ?? Infinity); }
-  // How many picture segments are held or on their way there.
-  coming() { return [...this.entries.values()].filter(({ frag }) => frag.type === 'main' && this.after(frag)).length; }
+  // How many segments of a track are held or on their way there.
+  coming(type) { return [...this.entries.values()].filter(({ frag }) => frag.type === type && this.after(frag)).length; }
 
   refill() {
     if (this.destroyed) return;
@@ -177,9 +188,13 @@ export class Reserve {
     let inflight = 0;
     for (const entry of this.entries.values()) if (!entry.data) inflight++;
     while (inflight < this.parallel) {
-      const frag = this.next();
+      let frag = this.next();
       if (!frag) return;
-      if (!this.trim(this.heaviest[frag.type]) && (frag.type !== 'main' || this.coming() >= KEEP_AT_LEAST)) return;
+      if (!this.trim(this.heaviest[frag.type])) {
+        // Two of each have their place. Sound that has them leaves the turn to the picture.
+        if (frag.type !== 'main' && this.coming(frag.type) >= KEEP_AT_LEAST) frag = this.next(['main']);
+        if (!frag || this.coming(frag.type) >= KEEP_AT_LEAST) return;
+      }
       this.start(frag);
       inflight++;
     }
@@ -240,6 +255,7 @@ export function reserveLoader(Base, reserve, onTake) {
         this.served = null;
         Object.assign(this.stats.loading, ready.timing);
         this.stats.loaded = this.stats.total = ready.bytes;
+        reserve.delivered[frag.type] = frag.url;
         // A copy: hls.js empties the buffer it is given.
         callbacks.onSuccess({ url: context.url, data: ready.data.slice(0), code: 200 }, this.stats, context, null);
       }, () => {
@@ -257,6 +273,7 @@ export function reserveLoader(Base, reserve, onTake) {
       this.release = done;
       super.load(context, config, { ...callbacks, onSuccess: (response, ...rest) => {
         if (response?.data?.byteLength) reserve.keep(context.frag, response.data.slice(0));
+        reserve.delivered[context.frag.type] = context.frag.url;
         done(); return callbacks.onSuccess?.(response, ...rest);
       }, onError: wrap('onError'), onTimeout: wrap('onTimeout'), onAbort: wrap('onAbort') });
     }
