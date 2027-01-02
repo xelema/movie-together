@@ -150,6 +150,10 @@ test('authenticated upload, original video and audio, private rooms and access c
   assert.ok(etag.includes(prepared.generation));
   assert.equal((await request(`/media/${movie.id}/init_0.mp4`, { cookie, headers: { 'If-None-Match': etag, 'Cache-Control': 'max-age=0' } })).status, 304);
   assert.equal((await request(`/media/${movie.id}/init_0.mp4`, { headers: { 'If-None-Match': etag, 'Cache-Control': 'max-age=0' } })).status, 401);
+  const map = await request(`/media/${movie.id}/segments.json`, { cookie });
+  assert.equal(map.status, 200); assert.match(map.headers.get('content-type'), /^application\/json/); assert.equal(map.headers.get('cache-control'), media.headers.get('cache-control'));
+  assert.ok(map.headers.get('etag').includes(prepared.generation)); assert.equal((await map.json()).tracks[0].type, 'video');
+  assert.equal((await request(`/media/${movie.id}/segments.json`)).status, 401);
   const range = await request(`/media/${movie.id}/init_0.mp4`, { cookie, headers: { Range: 'bytes=0-31' } });
   assert.equal(range.status, 206);
   assert.equal((await range.arrayBuffer()).byteLength, 32);

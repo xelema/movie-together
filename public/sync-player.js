@@ -1,6 +1,7 @@
 import { ColorRenderer, colorNeedsRenderer, nativeHdrPipeline } from './color-renderer.js';
 import { codecPlayable, createBackend, supportsMime } from './backends.js';
 import { isTv } from './device.js';
+import { forecast, worthWaiting } from './forecast.js';
 import { INTERNAL_EVENT_MS, SEEK_SETTLE_MS, HEAD_GAP, SPEED_CHECK_MS, speedObeyed, aimLead, selfCaused, roomTarget, decide, playableSpan, readyBlockers, canBegin, subtitleFontSize, shownSubtitleTrack, reviveSubtitleCues } from './sync-core.js';
 
 // A socket not seen empty for this long is frozen: reports wait for it to drain.
@@ -34,6 +35,9 @@ const ASKED_MS = 3000;
 const SWITCHING_MS = 5000;
 // Left alone on the name dialog, the film stops following the room after this long.
 const ENTRY_IDLE_MS = 120_000;
+// How often the rest of the film is played out in advance (see forecast.js), and how long a map
+// of it that did not come is left alone.
+const FORECAST_MS = 1000, MAP_RETRY_MS = 15_000;
 
 export class Clock {
   constructor() { this.samples = []; }
@@ -77,6 +81,8 @@ export class SyncPlayer {
     // A clock measured on a new connection takes over once it is as good as the one in use.
     this.nextClock = null; this.bootId = null; this.protocol = 1; this.restarted = false; this.heldState = null;
     this.aim = null; this.asked = null; this.switchingUntil = 0;
+    // What is expected of the film on this link, and whether this page stopped the room for want of film.
+    this.forecast = null; this.forecastAt = 0; this.short = false; this.gathering = false;
     this.retries = 0; this.listeners = []; this.observers = [];
     // Defaults until the room publishes its sync policy in welcome.
     this.sync = { minBuffer: 8, lowBuffer: 3, tickMs: 200, startDelay: 1000 };
@@ -306,7 +312,35 @@ export class SyncPlayer {
     return true;
   }
   ping() { this.send({ type: 'ping', sentAt: performance.now() }); }
-  beat() { this.watchLink(); this.tellLink(); this.reconcile(); this.report(); }
+  beat() { this.watchLink(); this.tellLink(); this.reconcile(); this.foresee(); this.report(); }
+  // Will this link hold the film to the end, and is it worth gathering some before going on?
+  foresee() {
+    const now = performance.now(), { backend } = this;
+    if (!backend?.outlook || now - this.forecastAt < FORECAST_MS) return;
+    this.forecastAt = now;
+    if (!this.map) { if (backend.meter.rate && now >= (this.mapAt ?? 0)) this.fetchMap(now); return; }
+    const end = bufferEnd(this.video), input = backend.outlook(this.map, end);
+    if (!input) return;
+    Object.assign(input, { low: this.sync.lowBuffer, start: this.sync.minBuffer });
+    const { state, at, seconds } = forecast(input, (this.state ?? this.entry?.state)?.phase === 'playing');
+    const next = { state, ...(state === 'ready' ? {} : { at: at - this.offset }), ...(seconds ? { seconds } : {}) };
+    const told = this.forecast && this.outlook().minutes;
+    const changed = next.state !== this.forecast?.state;
+    this.forecast = next;
+    this.gathering = this.short && worthWaiting(input, { lead: backend.coverage(end) - this.video.currentTime, full: backend.full });
+    if (changed || told !== this.outlook().minutes) this.emit('forecast', { ...this.outlook(), mbps: Math.round(input.rate * 8 / 1e5) / 10 });
+  }
+  // The same in minutes, for the others.
+  outlook() {
+    const { state, at, seconds } = this.forecast;
+    return { state, minutes: state === 'wait' ? Math.ceil(seconds / 60) : state === 'risk' ? Math.floor(at / 60) : 0 };
+  }
+  async fetchMap(now) {
+    this.mapAt = now + MAP_RETRY_MS;
+    const token = this.loadToken;
+    const map = await fetch(`/media/${this.movie.id}/segments.json`).then(response => response.ok ? response.json() : null, () => null);
+    if (token === this.loadToken && map?.version === 1) this.map = map;
+  }
   // No message comes to say the link is gone: the page is told when it changes.
   tellLink() {
     const link = this.linked ? 'on' : this.coasting ? 'coasting' : 'off';
@@ -402,6 +436,9 @@ export class SyncPlayer {
     const previousPhase = this.state?.phase;
     this.state = message.state; this.lost = false;
     if (previousPhase !== message.state.phase) this.phaseAt = performance.now();
+    // The room has just stopped, and this page has nothing left: it is for want of its film.
+    if (previousPhase === 'playing' && this.state.phase === 'buffering') { this.short = bufferEnd(this.video) - this.video.currentTime <= this.sync.lowBuffer + 1; this.forecastAt = 0; this.foresee(); }
+    else if (this.state.phase !== 'buffering' || this.lastEpoch !== this.state.epoch) this.short = this.gathering = false;
     // Vue serveur telle que reçue ; la télémétrie la déduplique elle-même.
     this.emit('state', { phase: message.state.phase, epoch: message.state.epoch,
       pos: message.state.position, startsAt: message.state.startsAt, dur: message.state.duration,
@@ -599,6 +636,7 @@ export class SyncPlayer {
     clearTimeout(this.startTimer); this.scheduled = null;
     this.pauseLocal(); this.colorRenderer?.dispose(); this.colorRenderer = null; this.markShader(); this.backend?.destroy(); this.backend = null;
     this.loadToken = (this.loadToken || 0) + 1; this.activating = false; this.recovering = false; this.lastSubtitleTrack = null;
+    this.map = null; this.mapAt = 0; this.forecast = null; this.short = this.gathering = false;
     this.movie = movie; this.failure = null; this.activated = activated; this.autoActivationTried = false; this.activationBlocked = false; this.emitFlags(); this.onActivation(activated);
     // video.load() drops media events still queued on the element, so pauses
     // counted but never delivered must not outlive the reload.
@@ -937,6 +975,8 @@ export class SyncPlayer {
       ...this.stall(now), ahead: bufferEnd(this.video) - this.video.currentTime, lowBuffer: this.sync.lowBuffer,
       position, target: this.target(), serverNow: this.serverTime(),
     });
+    // Nothing else holds this page back: it only wants some film ahead, and anybody can say no.
+    if (this.gathering && !blockers.length) blockers = ['ahead'];
     const ready = force !== false && !blockers.length;
     // An event-forced report with every gate green means the element itself stalled.
     if (force === false && !blockers.length) blockers = ['stalled'];
@@ -962,7 +1002,7 @@ export class SyncPlayer {
       bufferedUntil,
       bufferedStart, coverUntil: Math.round(coverUntil * 1000) / 1000, switching: switching ? this.switches : undefined,
       ready, rtt: this.clock.ready ? Math.round(this.clock.worst) : undefined,
-      blockers: ready ? undefined : blockers, failure: this.failure ?? null,
+      blockers: ready ? undefined : blockers, failure: this.failure ?? null, outlook: this.forecast ? this.outlook() : undefined,
       ackStartsAt: ready && this.scheduled === this.state.startsAt ? this.scheduled : null });
     // Le journal ne garde que les rapports dont la situation a changé.
     const signature = `${this.state.epoch}|${ready}|${(ready ? [] : blockers).join('+')}|${this.failure ?? ''}`;

@@ -389,6 +389,35 @@ export async function preparedDuration(directory, { audio = [], renditions: [vid
   return duration;
 }
 
+// The weight and length of every segment, track by track, for a page that wants to know whether
+// its link will hold the film. Written next to them, like the playlists.
+export const SEGMENT_MAP = 'segments.json';
+export async function writeSegmentMap(directory, { audio = [], renditions: [video, ...others] }) {
+  const sizes = new Map();
+  for (const file of await readdir(directory)) if (/^segment_\d+_\d+\.m4s$/.test(file)) sizes.set(file, (await stat(path.join(directory, file))).size);
+  const track = async (stream, type) => {
+    const playlist = await readFile(path.join(directory, `stream_${stream}.m3u8`), 'utf8');
+    const entries = [...playlist.matchAll(/#EXTINF:([\d.]+)[^\n]*\n(?:#[^\n]*\n)*([^#\s]+)/g)].map(([, duration, file]) => [Number(duration), sizes.get(path.basename(file))]);
+    if (!entries.length || entries.some(([, bytes]) => !bytes)) throw new Error(`piste ${stream} incomplète`);
+    return { stream, type, durations: entries.map(([duration]) => duration), bytes: entries.map(([, bytes]) => bytes) };
+  };
+  const tracks = [await track(video.streamIndex, 'video'), ...await Promise.all(audio.map((_, index) => track(1 + others.length + index, 'audio')))];
+  const file = path.join(directory, SEGMENT_MAP);
+  await writeFile(`${file}.tmp`, JSON.stringify({ version: 1, tracks }));
+  await rename(`${file}.tmp`, file);
+}
+
+// Films prepared before that map existed get theirs once, at boot.
+export async function completeSegmentMaps(store) {
+  for (const movie of store.movies.values()) {
+    if (movie.status !== 'ready' || !movie.generation || !movie.renditions?.length) continue;
+    const directory = path.join(store.directory(movie.id), movie.generation);
+    if (await stat(path.join(directory, SEGMENT_MAP)).then(() => true, () => false)) continue;
+    try { await writeSegmentMap(directory, movie); }
+    catch (error) { console.warn(`[movie ${movie.id.slice(0, 8)}] poids des segments non mesurés : ${error.message}`); }
+  }
+}
+
 // Films prepared before the end was measured keep the container's duration: correct it once, at boot.
 export async function measureDurations(store) {
   for (const movie of store.movies.values()) {
@@ -556,6 +585,7 @@ export async function prepareMovie(store, movie, audioIndices, subtitleIndices, 
   const preparedAudio = audio.map(track => ({ ...track, sourceCodec: track.codec, codec: 'aac', channels: track.copy ? track.channels : 2,
     sampleRate: track.copy ? track.sampleRate : 48000, channelLayout: track.copy ? track.channelLayout : 'stereo', converted: !track.copy }));
   await writeMaster(directory, preparedAudio, subtitles, renditions);
+  await writeSegmentMap(directory, { audio, renditions });
   // Surface long GOPs: remuxing cannot create extra keyframes to shorten them.
   const playlist = await readFile(path.join(directory, 'stream_0.m3u8'), 'utf8');
   const durations = [...playlist.matchAll(/#EXTINF:([\d.]+)/g)].map(match => Number(match[1]));

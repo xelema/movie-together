@@ -348,6 +348,8 @@ video::cue{color:#fff;background:transparent;font-family:Arial,"Segoe UI",sans-s
 #movie-title{font-size:clamp(19px,2.2vw,22px);overflow-wrap:anywhere;margin:0}
 #movie-meta{margin:4px 0 0;font-size:13px;color:var(--text-3)}
 #movie-meta:empty{display:none}
+#forecast{margin:4px 0 0;font-size:13px;color:var(--text-3)}
+#forecast:not([data-state=ready]){color:var(--text)}
 .watch-presence{display:flex;align-items:center;gap:16px;flex-shrink:1;min-width:0}
 #participants{display:flex;flex-wrap:wrap;gap:8px;list-style:none;padding:0;margin:0;min-width:0}
 #participants li{display:flex;align-items:center;flex-wrap:wrap;gap:9px;padding:5px 12px 5px 5px;border:1px solid var(--line-soft);border-radius:999px;

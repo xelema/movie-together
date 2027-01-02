@@ -729,11 +729,11 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     req.socket?.setKeepAlive?.(true, 1000);
     const movie = getMovie(req.params.id);
     if (!req.session.admin && ![...req.session.rooms].some(id => hub.get(id)?.movieId === movie.id)) throw fail(403, 'Accès au film refusé.');
-    if (movie.status !== 'ready' || !/^(master(?:_original|_compatible)?|stream_\d+|sub_[a-f0-9-]+(?:_original|_compatible)?)\.m3u8$|^(init_\d+\.mp4|segment_\d+_\d+\.m4s|sub_[a-f0-9-]+(?:_original|_compatible)?\.vtt)$/.test(req.params.file)) throw fail(404, 'Média introuvable.');
+    if (movie.status !== 'ready' || !/^(master(?:_original|_compatible)?|stream_\d+|sub_[a-f0-9-]+(?:_original|_compatible)?)\.m3u8$|^(init_\d+\.mp4|segment_\d+_\d+\.m4s|sub_[a-f0-9-]+(?:_original|_compatible)?\.vtt|segments\.json)$/.test(req.params.file)) throw fail(404, 'Média introuvable.');
     res.set('Cache-Control', 'private, no-store');
     const ext = path.extname(req.params.file);
     const directory = path.join(store.directory(movie.id), movie.generation);
-    if (ext === '.m4s' || ext === '.mp4' || ext === '.vtt') {
+    if (ext === '.m4s' || ext === '.mp4' || ext === '.vtt' || ext === '.json') {
       // Incident : une réparation in-place a réécrit les octets de segments
       // déjà publiés sans changer de génération ; l'ETag de génération validait
       // encore et les navigateurs rejouaient leur copie périmée (304, ~300
@@ -746,7 +746,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
       res.set('Cache-Control', 'private, no-cache');
       res.set('ETag', `"${tag}-${req.params.file}"`);
     }
-    res.type(({ '.m3u8': 'application/vnd.apple.mpegurl', '.m4s': 'video/mp4', '.vtt': 'text/vtt', '.mp4': 'video/mp4' })[ext]);
+    res.type(({ '.m3u8': 'application/vnd.apple.mpegurl', '.m4s': 'video/mp4', '.vtt': 'text/vtt', '.mp4': 'video/mp4', '.json': 'application/json' })[ext]);
     const started = Date.now();
     res.sendFile(req.params.file, { root: directory }, error => {
       // Une ligne par requête seulement (LOG_MEDIA=1), jamais par byte.

@@ -1,6 +1,6 @@
 import { createApplication } from './app.js';
 import { fileURLToPath } from 'node:url';
-import { refreshStaleProbes, measureDurations } from './media.js';
+import { refreshStaleProbes, measureDurations, completeSegmentMaps } from './media.js';
 import { createStore } from './storage.js';
 import { createVoiceService } from './voice.js';
 
@@ -13,6 +13,7 @@ if (!origin || (process.env.PORT && origin.startsWith('http://localhost:'))) {
 const store = createStore(process.env.DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url)));
 await refreshStaleProbes(store);
 await measureDurations(store);
+await completeSegmentMaps(store);
 const application = createApplication({
   store,
   // Deux comptes admin dédiés, chacun figé sur sa paire de langues. La clé

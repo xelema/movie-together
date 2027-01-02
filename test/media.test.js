@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { randomUUID } from 'node:crypto';
 import { createStore } from '../src/storage.js';
 import jschardet from 'jschardet';
-import { run, probeFile, prepareMovie, inspectProbe, codecString, decodeSubtitleText, subtitleFileFormat, addSubtitle, readSubtitleCues, refreshStaleProbes, measureDurations, transportMetadata, maxOf, PROBE_SCHEMA } from '../src/media.js';
+import { run, probeFile, prepareMovie, inspectProbe, codecString, decodeSubtitleText, subtitleFileFormat, addSubtitle, readSubtitleCues, refreshStaleProbes, measureDurations, completeSegmentMaps, transportMetadata, maxOf, PROBE_SCHEMA } from '../src/media.js';
 import { fileURLToPath } from 'node:url';
 import { defaultTrackNames } from '../public/track-names.js';
 
@@ -458,6 +458,36 @@ test('the stored duration is the end every viewer can load, not the end of the c
   await measureDurations(store);
   near(old.duration, 5); assert.equal(lost.duration, 9);
   assert.equal(createStore(root).movies.get(movie.id).duration, old.duration);
+});
+
+test('[F37] a film prepared before the segment map existed gets one at boot', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'movie-night-map-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = createStore(root), movie = { id: randomUUID(), title: 'Map', status: 'uploaded' }; store.save(movie);
+  const directory = store.directory(movie.id);
+  await run(process.env.FFMPEG_PATH || 'ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-t', '9', '-i', 'testsrc2=size=128x72:rate=24', '-f', 'lavfi', '-t', '9', '-i', 'sine=frequency=440:sample_rate=48000',
+    '-map', '0', '-map', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-f', 'matroska', path.join(directory, 'source')]);
+  Object.assign(movie, await prepareMovie(store, movie, [1], []), { status: 'ready' }); store.save(movie);
+  const prepared = path.join(directory, movie.generation), file = path.join(prepared, 'segments.json');
+  const written = await readFile(file, 'utf8'), { version, tracks } = JSON.parse(written);
+  assert.equal(version, 1);
+  assert.deepEqual(tracks.map(track => track.type), ['video', 'audio']);
+  for (const { stream, durations, bytes } of tracks) {
+    const files = (await readdir(prepared)).filter(name => name.startsWith(`segment_${stream}_`)).sort();
+    assert.deepEqual(bytes, await Promise.all(files.map(async name => (await stat(path.join(prepared, name))).size)));
+    assert.equal(durations.length, bytes.length);
+    assert.ok(Math.abs(durations.reduce((sum, value) => sum + value, 0) - 9) < 0.2, `${durations}`);
+  }
+  // The same film as an older version left it, next to one whose files are gone.
+  await rm(file);
+  store.save({ id: randomUUID(), title: 'Lost', status: 'ready', generation: randomUUID(), renditions: movie.renditions });
+  t.mock.method(console, 'warn', () => {});
+  await completeSegmentMaps(store);
+  assert.equal(await readFile(file, 'utf8'), written);
+  // Once is enough: the next boot leaves it alone.
+  const before = (await stat(file)).mtimeMs;
+  await completeSegmentMaps(store);
+  assert.equal((await stat(file)).mtimeMs, before);
 });
 
 test('a progress callback that throws fails the run instead of crashing the process', { timeout: 10_000 }, async () => {

@@ -277,6 +277,14 @@ function translate() {
   updatePlayback(player); updateFilmMeta();
 }
 
+// Whether a connection holds the film, in the words of its viewer.
+const clockTime = minutes => minutes < 60 ? t(`${minutes} min`, `${minutes}분`, `${minutes} phút`)
+  : t(`${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`, `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`, `${Math.floor(minutes / 60)} giờ ${minutes % 60} phút`);
+const forecastText = outlook => !outlook ? '' : outlook.state === 'ready' ? t('Prêt pour tout le film', '끝까지 재생 가능', 'Đủ nhanh cho cả phim')
+  : outlook.state === 'wait' ? t(`Attendre ${outlook.minutes} min avant de lancer`, `시작 전 ${outlook.minutes}분 기다리세요`, `Chờ ${outlook.minutes} phút trước khi phát`)
+  : t(`Risque de coupure vers ${clockTime(outlook.minutes)}`, `${clockTime(outlook.minutes)}쯤 끊길 수 있음`, `Có thể bị ngắt vào khoảng ${clockTime(outlook.minutes)}`);
+const gathering = member => member.blockers?.length === 1 && member.blockers[0] === 'ahead';
+
 const broken = new Set();
 // How long everybody waits for somebody before being offered to go on without them.
 const SKIP_AFTER_MS = 10_000;
@@ -286,7 +294,9 @@ function updatePlayback(controller) {
   // The viewer never waits for themself: their own wait reads as loading.
   const blockers = roomMessage?.members.filter(member => member.waiting) ?? [];
   const waiting = blockers.filter(member => member.id !== controller.memberId)
-    .map(member => member.reason ? `${member.name} (${why(member)})` : member.name);
+    .map(member => gathering(member) ? t(`${member.name} (prend de l’avance)`, `${member.name} (미리 받는 중)`, `${member.name} (đang tải trước)`) : member.reason ? `${member.name} (${why(member)})` : member.name);
+  // Everybody is ready but for the film somebody would rather have ahead.
+  const early = phase === 'buffering' && blockers.length > 0 && blockers.every(gathering);
   const needsSound = controller.activationBlocked;
   // A paused room waiting on the viewer's click is not loading: the overlay
   // would hide the central play button under an endless spinner.
@@ -305,12 +315,13 @@ function updatePlayback(controller) {
     needsSound ? t('Un clic pour activer le son', '클릭하여 소리를 켜세요') :
     loading ? reconnecting || t('Chargement du film…', '영화를 불러오는 중…') :
     joining ? joining === 'struggling' ? t('Votre connexion ne rattrape pas le film.', '연결이 영화를 따라잡지 못하고 있습니다.', 'Kết nối của bạn không bắt kịp phim.') : reconnecting || t('Vous rejoignez la séance…', '상영에 합류하는 중…', 'Bạn đang vào buổi xem…') :
-    phase === 'buffering' ? waiting.length ? t(`En attente de ${waiting.join(', ')}…`, `${waiting.join(', ')} 님을 기다리는 중…`, `Đang chờ ${waiting.join(', ')}…`) : blockers.length ? reconnecting || t('Chargement du film…', '영화를 불러오는 중…') : t('La séance va commencer…', '곧 재생됩니다…', 'Buổi xem sắp bắt đầu…') : '';
+    phase === 'buffering' ? waiting.length ? t(`En attente de ${waiting.join(', ')}…`, `${waiting.join(', ')} 님을 기다리는 중…`, `Đang chờ ${waiting.join(', ')}…`) : early ? t('Le film prend un peu d’avance…', '영화를 미리 받는 중…', 'Đang tải trước phim…') : blockers.length ? reconnecting || t('Chargement du film…', '영화를 불러오는 중…') : t('La séance va commencer…', '곧 재생됩니다…', 'Buổi xem sắp bắt đầu…') : '';
   const overlay = !!message;
+  const outlook = controller.failure || !controller.forecast ? '' : forecastText(controller.outlook());
   const playing = controller.activated && ['playing', 'buffering'].includes(phase);
   // While the picture moves, a trouble is said on its edge and never over it.
   const banner = overlay ? '' : coasting ? controller.refused ? label('Hors ligne, la séance continue.') : t('Connexion perdue, le film continue…', '연결이 끊겼지만 영화는 계속됩니다…', 'Mất kết nối, phim vẫn tiếp tục…') : reconnecting;
-  const key = JSON.stringify([message, banner, joining, held?.id, held?.name, controller.failure, needsSound, phase, playing, language()]);
+  const key = JSON.stringify([message, banner, early, outlook, joining, held?.id, held?.name, controller.failure, needsSound, phase, playing, language()]);
   if (controller.playbackUIKey === key) return;
   controller.playbackUIKey = key;
   $('buffering-overlay').hidden = !overlay;
@@ -323,6 +334,8 @@ function updatePlayback(controller) {
   $('allow-sound').hidden = !needsSound || !!controller.failure;
   $('skip-member').hidden = !held || !overlay;
   $('ask-pause').hidden = joining !== 'struggling' || !overlay;
+  $('go-now').hidden = !early || !overlay;
+  $('forecast').hidden = !outlook; $('forecast').textContent = outlook; $('forecast').dataset.state = controller.forecast?.state ?? '';
   $('skip-member').textContent = held ? t(`Continuer sans ${held.name}`, `${held.name} 님 없이 계속하기`, `Tiếp tục không có ${held.name}`) : '';
   $('skip-member').dataset.member = held?.id ?? '';
   $('playback-status').textContent = overlay ? '' : phase === 'paused' ? t('En pause', '일시정지') : '';
@@ -935,8 +948,8 @@ function openPlayer(id, roomState, context) {
         }
       }
       const key = JSON.stringify([movie?.id, movie?.title, message.code, controller.memberId,
-        language(), message.members.map(({ id, name, waiting, absent, catching, failed, reason, blockers, failure, buffered }) =>
-          [id, name, waiting, absent, catching, failed, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
+        language(), message.members.map(({ id, name, waiting, absent, catching, failed, reason, blockers, failure, buffered, outlook }) =>
+          [outlook, id, name, waiting, absent, catching, failed, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
       if (controller.roomUIKey === key) return;
       controller.roomUIKey = key;
       $('movie-title').textContent = movie?.title ?? ''; $('room-movie').value = movie?.id ?? '';
@@ -951,6 +964,7 @@ function openPlayer(id, roomState, context) {
         item.append(el('span', ([...member.name.trim()][0] ?? '?').toUpperCase(), 'avatar'),
           el('strong', `${member.name}${member.id === controller.memberId ? t(' · vous', ' · 나') : ''}`),
           el('span', member.failed ? t('Lecture impossible', '재생할 수 없음', 'Không phát được') : member.absent ? t('Reconnexion…', '다시 연결 중…') : member.catching ? t('Rattrape le film…', '따라잡는 중…', 'Đang bắt kịp…') : member.waiting ? t('Chargement…', '준비 중…') : t('Prêt', '준비 완료'), member.waiting || member.absent || member.catching || member.failed ? undefined : 'visually-hidden'));
+        if (member.outlook && member.id !== controller.memberId) item.append(el('small', forecastText(member.outlook), 'track-tag'));
         if (member.waiting && member.reason) item.append(el('small', why(member), 'track-tag'));
         return item;
       }));
@@ -1015,6 +1029,7 @@ $('admin-tabs').addEventListener('keydown', event => {
   showTab(next.dataset.tab); next.focus();
 });
 $('skip-member').addEventListener('click', () => { const { member } = $('skip-member').dataset; act('skip', member); player?.skip(member); });
+$('go-now').addEventListener('click', () => { act('go'); player?.command('go'); });
 $('ask-pause').addEventListener('click', () => { act('pause'); player?.command('pause'); });
 $('allow-sound').addEventListener('click', handle(() => player?.activate()));
 $('copy-invite').addEventListener('click', handle(() => { act('invite'); return copyLink(`${location.origin}/#invite=${encodeURIComponent($('room-code').textContent)}`); }));
