@@ -611,7 +611,8 @@ sauvegardée, 15 s au plus, puis repart avec ceux qui sont là.
   changer les révoque toutes, comme avant.
 - À l'arrêt, les téléchargements en cours ont 1,5 s. Un segment de 35 Mo sur un lien lent
   retenait sinon l'arrêt jusqu'à sa fin.
-- `rooms.json`, l'ancien fichier des séances instrumentées, est repris une fois puis supprimé.
+- `rooms.json`, l'ancien fichier des séances instrumentées, reste à jour : une version plus ancienne
+  remise en service ne lit que lui. Il n'est lu ici que si `state.json` manque.
 
 ## Sur une TV
 

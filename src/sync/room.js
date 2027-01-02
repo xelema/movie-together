@@ -238,7 +238,9 @@ export class Room {
     this.deserted = this.lastSeen = null;
     this.abandoned = false;
     this.freeze('join', [{ id, waiting: true, reason: 'join', blockers: [], failure: null }]);
-    if (reached !== null && Number.isFinite(at) && at >= 0) this.position = Math.min(reached, at);
+    // It can only say that the film went on with it: one that stopped long before the others, or
+    // never was in step, takes nobody back.
+    if (reached !== null && Number.isFinite(at)) this.position = Math.max(this.position, Math.min(reached, at));
     else if (alone) this.position = Math.min(this.position, from);
     return { snapshot: this.snapshot(), changed: true };
   }
@@ -309,6 +311,7 @@ export class Room {
     this.freeze('leave');
     // Gone without a word, and nobody left: the film went on for nobody since it was last heard.
     // It waits where the furthest of its viewers was.
+    if (connected && !this.watched()) this.lastSeen = Math.max(this.lastSeen ?? 0, this.position);
     if (!connected && !this.watched()) {
       const seen = [...this.members.values(), { astray, lastPosition }].filter(member => !member.astray && Number.isFinite(member.lastPosition)).map(member => member.lastPosition);
       if (Number.isFinite(this.lastSeen)) seen.push(this.lastSeen);
