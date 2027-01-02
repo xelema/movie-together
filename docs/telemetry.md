@@ -331,6 +331,8 @@ Une ligne par transition, jamais par battement (`tickMs` = 200 ms) :
   jusqu'à l'image suivante, hors déplacement et pause volontaires. `causes`, `members`,
   `pauses` (voulues) et `departures` (quelqu'un est parti ou a été coupé, la séance
   attend un clic) donnent `{n, s}` par clé.
+- `loop` — chaque minute, dans les séances où quelqu'un est connecté : retard de la boucle
+  d'événements du serveur, `{p50, p99, max}` en ms. Un serveur trop occupé s'y voit.
 - `voice` — `{kind, utterance, seq, speaker, bytes, ms, error, retryAfter,
   calls}` sans aucun contenu de texte.
 - `webcam` — `{kind, from, to, active}` (`status`, `signal`, `peer-joined`,

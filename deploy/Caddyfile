@@ -19,6 +19,9 @@
     }
     reverse_proxy app:3000 {
         flush_interval -1
+        # Reloading this file, even for another site, closes the websockets of a film under
+        # way. Keep them on the old configuration for longer than any film.
+        stream_close_delay 5h
     }
 }
 

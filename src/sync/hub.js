@@ -10,6 +10,8 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 // texte produit. Les durées restent injectables pour les tests. Le débit des
 // trames est borné par socket à trois fois le rythme nominal (~33/s).
 const VOICE_FRAME = 960, VOICE_TEXT_MAX = 2000, VOICE_FRAME_RATE = 100;
+// A film paused this recently is still an evening under way: a deployment waits for it.
+const PAUSE_COUNTS_MS = 30 * 60_000;
 const GATE_WINDOW = 8, GATE_MIN_SPEECH = 2;
 const HANGUL = /\p{Script=Hangul}/u;
 const HANGUL_ALL = /\p{Script=Hangul}/gu;
@@ -125,6 +127,8 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
           ({ id, reason, blockers, failure, buffered, needed })) } : {}) };
       room.freezes.phase(move);
       record(room, move);
+      if (snapshot.phase !== room.loggedPhase) room.phaseAt = Date.now();
+      if (snapshot.phase === 'playing') room.played = true;
       room.loggedPhase = snapshot.phase; room.loggedEpoch = snapshot.epoch;
     }
     for (const member of members) {
@@ -447,6 +451,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       engine: new Room({ ...thresholds, reportTimeout: settings.get('reportTimeout') * 1000,
         startDelay: settings.get('startDelay') * 1000 }), clients: new Set(),
       probe: !!probe, logged: new Map(), loggedPhase: null, loggedEpoch: null, freezes: createFreezeMeter(),
+      phaseAt: Date.now(), played: false,
       // Every websocket ever accepted: telemetry stays valid for a member even
       // after disconnect, for the room's whole life. memberSessions garde la
       // session de chaque memberId : un signal adressé à un socket mort reste
@@ -757,6 +762,18 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     // The session a member id was handed to: only that session speaks for it.
     memberSession: (roomId, memberId) => rooms.get(roomId)?.memberSessions.get(memberId) ?? null,
     // idleMovie guards edits; movie deletion guards any reference.
+    // Who would notice a restart now: films running, and films stopped or waiting for less than
+    // half an hour. A room nobody opened, or left open since yesterday, holds nothing back.
+    activity() {
+      let playing = 0, waiting = 0;
+      for (const room of rooms.values()) {
+        if (room.engine.phase === 'playing') playing++;
+        else if ((room.played || room.clients.size) && Date.now() - room.phaseAt < PAUSE_COUNTS_MS) waiting++;
+      }
+      return { playing, waiting, busy: playing + waiting > 0 };
+    },
+    // One line in the journal of each room somebody is in.
+    note: entry => { for (const room of rooms.values()) if (room.clients.size) record(room, entry); },
     movieInUse: movieId => [...rooms.values()].some(room => room.movieId === movieId && room.engine.members.size),
     movieAssigned: movieId => [...rooms.values()].some(room => room.movieId === movieId),
     async close() {

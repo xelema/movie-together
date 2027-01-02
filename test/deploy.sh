@@ -140,6 +140,35 @@ grep -q 'mem_limit: 512m' "$root/compose.yaml"
 grep -Eq '^[[:space:]]*protocols h1 h2$' "$root/deploy/Caddyfile"
 grep -q 'unfilled-demo.duckdns.org' "$root/deploy/Caddyfile"
 grep -q 'header X-Robots-Tag "noindex, nofollow"' "$root/deploy/Caddyfile"
+grep -Eq '^[[:space:]]*stream_close_delay 5h$' "$root/deploy/Caddyfile"
 grep -q 'reverse_proxy unfilled-demo:80' "$root/deploy/Caddyfile"
+
+# --- deploy/guard.sh : un film en production reporte le travail et le note ---
+guard="$work/guard"
+mkdir -p "$guard"
+run_guard() {
+  : > "$guard/output"
+  PENDING_DIR="$guard/deferred" GITHUB_OUTPUT="$guard/output" STATE="$1" bash "$root/deploy/guard.sh" "$2" deploy "$3" >/dev/null
+}
+cat > "$work/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+[ -n "$STATE" ] || exit 1
+printf '%s\n' "$STATE"
+EOF
+stops() { grep -qx 'busy=true' "$guard/output"; }
+goes_on() { test ! -s "$guard/output"; }
+run_guard busy ask 0123abc; stops
+grep -qx '0123abc' "$guard/deferred/deploy"
+# Le film n'est pas fini : la relance attend encore. Il l'est : elle part.
+run_guard busy resume 0123abc; stops
+run_guard free resume 0123abc; goes_on
+# Remplace par un commit plus recent, ou annule par un retour en arriere : elle ne part plus.
+run_guard busy ask 4567def; run_guard free resume 0123abc; stops
+run_guard free drop ''; test ! -e "$guard/deferred/deploy"
+run_guard free resume 4567def; stops
+# Rien en cours, ou un conteneur arrete, qui n'a aucune seance a proteger.
+run_guard free ask 0123abc; goes_on
+run_guard '' ask 0123abc; goes_on
 
 echo 'Deployment configuration and preservation checks passed.'

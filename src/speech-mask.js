@@ -15,6 +15,7 @@
 // probabilité constante et un masque vide.
 
 import { spawn } from 'node:child_process';
+import { inBackground } from './background.js';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
@@ -71,8 +72,8 @@ export async function computeSpeechMask(source, { index = 0, ffmpeg = process.en
   let process_ = null, timer = null, expired = false;
   try {
     if (signal?.aborted) throw abortError(signal);
-    process_ = spawn(ffmpeg, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-i', source, '-map', `0:${index}`,
-      '-ac', '1', '-ar', String(RATE), '-f', 's16le', '-'], { signal, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    process_ = inBackground(spawn(ffmpeg, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-i', source, '-map', `0:${index}`,
+      '-ac', '1', '-ar', String(RATE), '-f', 's16le', '-'], { signal, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }));
     timer = setTimeout(() => { expired = true; process_.kill('SIGKILL'); }, timeout);
     let stderr = '';
     process_.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-STDERR_MAX); });

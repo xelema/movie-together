@@ -251,6 +251,8 @@ function serverReport(file, events) {
     const culprit = phase.members?.[0];
     console.log(`  ${clockTime(phase.at)} ${phase.from ?? 'new'} → ${phase.to} cause=${phase.cause}${culprit ? ` (${String(culprit.id).slice(0, 8)} ${culprit.reason} ${fmt(culprit.buffered)}/${fmt(culprit.needed)} s)` : ''}`);
   }
+  const loops = of(events, 'loop');
+  if (loops.length) console.log(`serveur : boucle d'événements en retard de ${ms(Math.max(...loops.map(event => event.max)))} au pire · p99 médian ${ms(median(loops.map(event => event.p99)))} sur ${loops.length} min`);
   const rejected = of(events, 'report-rejected');
   if (rejected.length) console.log(`rapports rejetés : ${rejected.length} (${[...new Set(rejected.map(event => event.error))].join(', ')})`);
   const commands = of(events, 'command');

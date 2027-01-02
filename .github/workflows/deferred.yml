@@ -1,0 +1,51 @@
+name: Deferred
+
+# Un deploiement ou une preview qui tombe pendant un film est reporte (deploy/guard.sh), et
+# son nom est garde sur la VM. Ce passage regulier le relance une fois la seance finie.
+# Sans rien en attente il ne fait rien. Il ne deploie pas lui-meme : les workflows relances
+# refont leurs propres controles, et un film commence entre-temps les reporte a nouveau.
+on:
+  schedule:
+    - cron: '7,27,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Relancer un workflow, et savoir si la PR d'une preview est toujours ouverte.
+  actions: write
+  pull-requests: read
+
+concurrency:
+  group: deferred
+  cancel-in-progress: false
+
+jobs:
+  resume:
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Relancer ce qui attendait la fin du film
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pending=$HOME/.cache/movie-together/deferred
+          shopt -s nullglob
+          waiting=("$pending"/*)
+          if [ "${#waiting[@]}" = 0 ]; then echo "rien en attente"; exit 0; fi
+          state=$(docker exec -i movie-together-app-1 node --input-type=module - < deploy/guard.mjs) || state=free
+          if [ "$state" = busy ]; then echo "production encore occupee"; exit 0; fi
+          for file in "${waiting[@]}"; do
+            name=$(basename "$file") value=$(head -1 "$file")
+            case "$value" in ''|*[!0-9a-f]*) echo "valeur inattendue pour $name"; bash deploy/guard.sh drop "$name"; continue ;; esac
+            case "$name" in
+              # La note reste : le deploiement relance verifie qu'elle le nomme encore, puis l'efface.
+              deploy) gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main -f sha="$value" -f force=false ;;
+              preview-*)
+                open=$(gh pr view "$value" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
+                if [ "$open" = OPEN ]; then gh workflow run preview.yml --repo "$GITHUB_REPOSITORY" --ref main -f pr="$value"; fi
+                bash deploy/guard.sh drop "$name" ;;
+            esac
+            echo "relance : $name"
+          done
