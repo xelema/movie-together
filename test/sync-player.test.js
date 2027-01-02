@@ -459,6 +459,37 @@ test('the film follows a room that plays behind the name dialog, inside what is 
   assert.equal(video.currentTime, 5);
 });
 
+test('a seek the browser lost is made again, while one still waiting for its film is left alone', async t => {
+  const advance = virtualTime(t);
+  const { video, hold } = fakeDom(t);
+  const { player } = hold();
+  let end = 4.01;
+  video.buffered = { length: 1, start: () => 0, end: () => end };
+  player.preload(playingAt(4), 0);
+  Object.assign(video, { currentTime: 3.95, seeking: true }); video.fire('seeking'); player.decoded = true;
+  await advance(6000);
+  // Nothing received past it: the seek waits for the network, another one would change nothing.
+  assert.equal(video.currentTime, 3.95);
+  end = 28;
+  await advance(1000);
+  assert.ok(video.currentTime > 9, `still at ${video.currentTime}`);
+});
+
+test('a lost seek does not hold the room back', async t => {
+  const advance = virtualTime(t);
+  const { video, create } = fakeDom(t);
+  const { player } = create();
+  player.decoded = true;
+  Object.assign(video, { currentTime: 3.95, seeking: true }); video.fire('seeking');
+  const state = { epoch: 1, phase: 'paused', position: 12, startsAt: null, duration: 100 };
+  deliver(player, state);
+  assert.equal(video.currentTime, 3.95);
+  await advance(3100); player.lastMessage = performance.now();
+  for (let i = 0; i < 3; i++) player.clock.sample(performance.now() - 10, performance.now(), performance.now());
+  player.reconcile();
+  assert.equal(video.currentTime, 12);
+});
+
 test('a room that went back behind the oldest segment kept is aimed at again', t => {
   virtualTime(t);
   const { video, hold } = fakeDom(t);

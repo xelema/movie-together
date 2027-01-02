@@ -18,6 +18,9 @@ const ENTRY_MARGIN = 1;
 const ENTRY_CAP_MS = 5000;
 // Loaded beyond `minBuffer` behind the name dialog, in seconds: enough to follow the room.
 const ENTRY_BUFFER = 12;
+// A seek still unfinished this long after it landed on film already received is lost: WebKit
+// drops one aimed at the last pictures it holds, and the whole room then waits for that member.
+const SEEK_LOST_MS = 3000;
 // Left alone on the name dialog, the film stops following the room after this long.
 const ENTRY_IDLE_MS = 120_000;
 
@@ -112,6 +115,7 @@ export class SyncPlayer {
     });
     // A seek before the first decoded frame is the engine's own jump to its start position, never the viewer's.
     this.listen(video, 'seeking', () => {
+      this.seekingAt = performance.now();
       if (this.decoded && !selfCaused(performance.now(), this.internalUntil) && this.state) this.command('seek', this.position());
     });
     this.listen(document, 'visibilitychange', () => {
@@ -252,6 +256,11 @@ export class SyncPlayer {
     }
     this.colorRenderer?.updateCaptions();
   }
+  // Seeking, unless the seek is lost: it is then worth another one.
+  get seeking() {
+    const { video } = this;
+    return video.seeking && !(performance.now() - (this.seekingAt ?? Infinity) > SEEK_LOST_MS && bufferEnd(video) - video.currentTime > 1);
+  }
   serverTime() { return performance.now() + this.clock.offset; }
   position() { return Math.max(0, this.video.currentTime - this.offset); }
   target() {
@@ -381,7 +390,7 @@ export class SyncPlayer {
   // because a seek outside the buffer throws that one away.
   follow() {
     const { video } = this;
-    if (!this.held || !this.entry || !this.decoded || video.seeking || this.activating) return;
+    if (!this.held || !this.entry || !this.decoded || this.seeking || this.activating) return;
     if (!this.name && performance.now() - this.entry.at > ENTRY_IDLE_MS) return;
     const target = this.target() + this.offset, span = playableSpan(timeRanges(video.buffered), target);
     if (span) { if (target - video.currentTime > 3 && span.end - target > 3) this.seekLocal(target); }
@@ -656,7 +665,7 @@ export class SyncPlayer {
       activating: this.activating, state: this.state, clockReady: this.clock.ready,
       hidden: document.hidden, online: navigator.onLine !== false,
       silent: performance.now() - this.lastMessage > this.silenceMs,
-      decoded: this.decoded, seeking: this.video.seeking, paused: this.video.paused,
+      decoded: this.decoded, seeking: this.seeking, paused: this.video.paused,
       currentTime: this.video.currentTime,
       bufferedStart: playableSpan(timeRanges(this.video.buffered), this.target() + this.offset)?.start ?? 0,
       target: this.target() + this.offset, serverNow: this.serverTime(),
