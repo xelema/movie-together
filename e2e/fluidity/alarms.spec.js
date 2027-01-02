@@ -30,10 +30,13 @@ test('[F12] really running out of film stops the room at once', async ({ evening
   // The room can stop before the next look of the probe at B: let both write it down.
   await sleep(500);
   const samples = { a: await a.samples(from), b: await b.samples(from) };
-  // 5 s is the threshold the room applies, the one production runs with.
-  const dry = samples.b.find(sample => sample.ahead < 5), stopped = samples.a.find(sample => sample.at > from && sample.phase === 'buffering');
+  // 5 s is the threshold the room applies, the one production runs with. The room stops B as it
+  // gets there, so B may never be seen below it: the moment is worked out from just above.
+  const near = samples.b.find(sample => sample.ahead < 6), dry = { at: near.at + (near.ahead - 5) * 1000 }, stopped = samples.a.find(sample => sample.at > from && sample.phase === 'buffering');
   measure(`B sous 5 s d'avance, la salle s'arrête ${Math.round(stopped.at - dry.at)} ms après (${stopped.cause})`);
   expect(stopped.at - dry.at).toBeLessThan(700);
+  // Nor before: B still had film. Two samples of the probe are the precision here.
+  expect(stopped.at - dry.at).toBeGreaterThan(-200);
   b.relay.ok();
   expect(await playing([a, b], { timeout: 20_000 })).not.toBeNull();
 });
