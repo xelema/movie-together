@@ -15,7 +15,7 @@ test('a playlist gives its init segment and where each segment starts', () => {
 test('the other languages are kept around the picture, one file at a time, when the link is free', async t => {
   const asked = [];
   let position = 0, idle = false, clock = 0, fail = false;
-  const side = new SideTracks({ tracks: () => [LIST], position: () => position, idle: () => idle, now: () => clock,
+  const side = new SideTracks({ tracks: () => [LIST], position: () => position, ahead: 120, idle: () => idle, now: () => clock,
     fetch: async url => { asked.push(url.split('/').pop()); if (fail) throw new Error('down'); return bytes(url.endsWith('m3u8') ? playlist(200) : url); } });
   t.after(() => side.destroy());
   await side.tick(); assert.deepEqual(asked, []);
@@ -31,6 +31,18 @@ test('the other languages are kept around the picture, one file at a time, when 
   position = 800 - 10; fail = true; await side.tick(); asked.length = 0;
   await side.tick(); assert.deepEqual(asked, []);
   clock = 5000; fail = false; await side.tick(); assert.ok(asked.length > 0);
+});
+
+test('what is behind is let go even when the link is busy, and the rest stays within its share', async t => {
+  let position = 0, idle = true;
+  const side = new SideTracks({ tracks: () => [LIST], position: () => position, idle: () => idle, now: () => 0, most: 10_000,
+    fetch: async url => url.endsWith('m3u8') ? bytes(playlist(200)) : new ArrayBuffer(1000) });
+  t.after(() => side.destroy());
+  await side.tick(); await new Promise(resolve => setTimeout(resolve, 20));
+  const full = side.bytes;
+  assert.ok(full >= 10_000 && full < 11_000, `${full}`);
+  idle = false; position = 400; await side.tick();
+  assert.ok(side.bytes < full - 1000, `${side.bytes}`);
 });
 
 test('a loader answers from there, and goes to the network for the rest', async () => {

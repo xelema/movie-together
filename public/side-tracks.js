@@ -1,11 +1,11 @@
-// The languages nobody listens to, kept next to the one that plays. Changing language needs the
+// The languages nobody listens to or reads, kept next to the one that plays. Changing language needs the
 // playlist of the new track, its init segment, then its first segment: three round trips, and
 // a silence on a distant link. A whole track weighs about one percent of the picture, so the
 // next minutes of each are downloaded ahead, one file at a time, once the film itself is safe.
 import { fetchBytes } from './reserve.js';
 
-// Film kept behind and ahead of the picture, in seconds.
-const BEHIND = 15, AHEAD = 120;
+// Film kept behind and ahead of the picture, in seconds: the window of the reserve.
+const BEHIND = 120, AHEAD = 480;
 const EVERY_MS = 500, RETRY_MS = 5000;
 const absolute = url => new URL(url, globalThis.location?.href).href;
 
@@ -22,31 +22,35 @@ export function parsePlaylist(text, base) {
 
 export class SideTracks {
   // `tracks` lists the playlists worth keeping, `position` is where the picture is in media
-  // time, `idle` says whether the link has nothing better to do.
-  constructor({ tracks, position, idle, fetch = fetchBytes, now = () => performance.now() }) {
-    Object.assign(this, { tracks, position, idle, fetch, now });
-    this.files = new Map(); this.known = new Map();
+  // time, `idle` says whether the link has nothing better to do, `most` how many bytes they may take.
+  constructor({ tracks, position, idle, ahead = AHEAD, most = Infinity, fetch = fetchBytes, now = () => performance.now() }) {
+    Object.assign(this, { tracks, position, idle, ahead, most, fetch, now });
+    this.files = new Map(); this.known = new Map(); this.spared = new Map();
     this.pausedUntil = 0; this.loading = null;
     this.timer = setInterval(() => this.tick(), EVERY_MS);
     this.timer.unref?.();
   }
   get bytes() { let total = 0; for (const data of this.files.values()) total += data.byteLength; return total; }
 
-  wanted() {
+  wanted(tracks = this.tracks().map(absolute)) {
     const position = this.position();
-    return this.tracks().map(absolute).flatMap(url => {
+    return tracks.flatMap(url => {
       const list = this.known.get(url);
       if (!list) return [{ url }];
       return [...list.init ? [{ url: list.init }] : [], ...list.segments.filter(({ start, duration }) =>
-        start + duration > position - BEHIND && start < position + AHEAD)];
+        start + duration > position - BEHIND && start < position + this.ahead)];
     });
   }
 
   async tick() {
-    if (this.loading || this.now() < this.pausedUntil || !this.idle()) return;
     const wanted = this.wanted();
-    const keep = new Set([...wanted.map(({ url }) => url), ...this.known.keys()]);
+    // The language just chosen has left `tracks`: what is held of it stays until the reserve took it.
+    const keep = new Set([...this.wanted([...this.known.keys()]).map(({ url }) => url), ...wanted.map(({ url }) => url), ...this.known.keys()]);
+    const position = this.position();
+    for (const [url, { start, duration }] of this.spared) if (this.files.has(url) && start + duration > position - BEHIND && start < position + this.ahead) keep.add(url); else this.spared.delete(url);
     for (const url of this.files.keys()) if (!keep.has(url)) this.files.delete(url);
+    // What is behind goes whatever the link does: it takes the place of the film itself.
+    if (this.loading || this.now() < this.pausedUntil || !this.idle() || this.bytes >= this.most) return;
     // The nearest film first, across the tracks.
     const next = wanted.filter(({ url }) => !this.files.has(url)).sort((a, b) => (a.start ?? -1) - (b.start ?? -1))[0];
     if (!next) return;
@@ -61,6 +65,9 @@ export class SideTracks {
     if (!this.destroyed) this.tick();
   }
 
+  // For the reserve, which keeps what it takes: no copy stays here.
+  take(url) { const key = absolute(url), data = this.files.get(key) ?? null; this.files.delete(key); return data; }
+  give({ url, start, duration }, data) { const key = absolute(url); if (!this.files.has(key) && this.bytes + data.byteLength <= this.most) { this.files.set(key, data); this.spared.set(key, { start, duration }); } }
   // A copy: hls.js empties the buffer it is given.
   read(url) { return this.files.get(absolute(url))?.slice(0) ?? null; }
   destroy() { this.destroyed = true; clearInterval(this.timer); this.loading?.abort(); this.files.clear(); }

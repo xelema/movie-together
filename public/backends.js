@@ -3,7 +3,7 @@
 // Each owns track enumeration, track selection, fatal-error recovery and the
 // media-PTS anchor (timelineOffset) that maps séance positions onto media time.
 import { HLS_EVENTS, hlsErrorPayload, hlsEventPayload } from './hls-events.js';
-import { INACTIVITY_MS, Reserve, reserveBudget, reserveLoader } from './reserve.js';
+import { INACTIVITY_MS, Reserve, fetchBytes, reserveBudget, reserveLoader } from './reserve.js';
 import { isTv } from './device.js';
 import { SideTracks, sideLoader } from './side-tracks.js';
 
@@ -185,7 +185,7 @@ export class HlsJsBackend {
   recoversErrors = true;
   clock = () => performance.now();
 
-  constructor(video, url, { timelineOffset = 0, bufferSeconds = 30, minBuffer = 8, sparing = false, bitrate, startPosition = -1 } = {},
+  constructor(video, url, { timelineOffset = 0, bufferSeconds = 30, minBuffer = 8, sparing = false, bitrate, segmentBytes, startPosition = -1 } = {},
     { onTracksChanged, onBuffered, onStalled, onFatal, onSubtitlesLost, onEvent } = {}) {
     this.video = video; this.timelineOffset = timelineOffset; this.bitrate = bitrate; this.minBuffer = minBuffer;
     this.mediaRecoveries = 0; this.recoveredAt = -Infinity;
@@ -196,7 +196,9 @@ export class HlsJsBackend {
     const memory = globalThis.navigator?.deviceMemory, tv = isTv();
     const budget = off ? 0 : reserveBudget(memory, isMobileDevice(), tv);
     const maxParallel = tv || memory < 2 ? 1 : 2;
-    this.reserve = Loader && budget ? new Reserve({ budget, current: type => type === 'audio' && this.hls.audioTrack >= 0 ? this.hls.audioTrack : null, parallel: maxParallel, maxParallel, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
+    // Another language may have been downloaded already: no network is needed for it.
+    const fetch = (url, signal) => { const held = this.side?.take(url); return held ? Promise.resolve(held) : fetchBytes(url, signal); };
+    this.reserve = Loader && budget ? new Reserve({ budget, fetch, spare: (frag, data) => this.side?.give(frag, data), position: () => video.currentTime, segmentBytes: segmentBytes ?? 0, spent: () => this.side?.bytes ?? 0, current: type => type === 'audio' && this.hls.audioTrack >= 0 ? this.hls.audioTrack : null, parallel: maxParallel, maxParallel, onArrival: () => this.loads.arrived(), ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
       (type === 'main' ? this.hls.levels : this.hls.audioTracks)?.[level]?.details?.fragments }) : null;
     const fLoader = this.reserve && reserveLoader(Loader, this.reserve, (frag, entry) => {
       if (frag.type === 'main') emit('reserve', { sn: frag.sn, hit: entry ? (entry.data ? 'ready' : 'pending') : 'miss',
@@ -216,8 +218,10 @@ export class HlsJsBackend {
     floorForwardBuffer(this.hls.config, () => this.minBuffer + RESERVE_MARGIN);
     // Not before the film itself is safe: what it needs next goes first on the link.
     this.sparing = sparing;
-    if (this.reserve) this.side = new SideTracks({ position: () => video.currentTime,
-      tracks: () => this.hls.audioTracks.filter((track, index) => index !== this.hls.audioTrack).map(track => track.url),
+    // Subtitles too, once the viewer reads some: with none chosen, none is ever loaded.
+    if (this.reserve) this.side = new SideTracks({ position: () => video.currentTime, ahead: tv ? 120 : undefined, most: budget / 4,
+      tracks: () => [...this.hls.audioTracks.filter((track, index) => index !== this.hls.audioTrack),
+        ...this.hls.subtitleTrack < 0 ? [] : this.hls.subtitleTracks.filter((track, index) => index !== this.hls.subtitleTrack)].map(track => track.url),
       idle: () => !this.sparing && !this.reserve.urgent && this.reserve.seconds > SIDE_AFTER_SECONDS });
 
     const trackController = this.hls.subtitleTrackController;

@@ -51,7 +51,8 @@ test('[F05] @both subtitles off: not one subtitle request, even through an outag
   const late = b.requests.slice(before).filter(({ file }) => file.startsWith('sub_'));
   measure(`${unasked.length} requête sub_ sans choix, ${chosen.size} fichiers pour un choix, ${late.length} après l'avoir coupé`);
   expect(unasked).toEqual([]);
-  expect(chosen.size).toBe(2);
+  // The one chosen, and the other language kept at hand from then on: a playlist and a file each.
+  expect(chosen.size).toBe(4);
   expect(late).toEqual([]);
   // hls.js takes a hidden track for a choice of the viewer, unless the application alone decides.
   expect(await b.page.evaluate(() => window.player.backend.hls.subtitleTrack)).toBe(-1);
