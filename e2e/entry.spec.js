@@ -104,7 +104,9 @@ test('the film loads behind the name dialog and cancelling it leaves the séance
   await page.keyboard.press('Escape');
   await expect(page.locator('#name-dialog')).toBeHidden();
   await expect.poll(() => page.evaluate(() => { const video = document.querySelector('#video');
-    return [window.player, video.networkState, video.buffered.length, document.querySelectorAll('.color-canvas').length]; })).toEqual([null, 0, 0, 0]);
+    // Never the player itself: read before it goes, Playwright would copy it whole, colour
+    // tables included, and run out of memory one time in five.
+    return [window.player && 'still there', video.networkState, video.buffered.length, document.querySelectorAll('.color-canvas').length]; })).toEqual([null, 0, 0, 0]);
   await expect(page.locator('#join-form')).toBeVisible();
   expect(sockets).toEqual([]);
   expect(journal).toEqual([]);
