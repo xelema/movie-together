@@ -31,6 +31,9 @@ Suivi de `docs/fluidity-roadmap.md`. Ce fichier permet de reprendre après une i
 - La fiche demande `blockers` et `failure` dans les événements `phase`. Le code avait un
   défaut de plus : le gel efface les rapports avant l'écriture du journal, donc tous les
   membres y apparaissaient en `no-report`. Le coupable est maintenant retenu avant.
+- Défaut trouvé en CI, absent de la fiche : WebKit peut perdre un déplacement fait vers les
+  dernières images reçues, et toute la salle attend alors ce membre. Il est relancé après 3 s si le
+  film est là. C'était la cause d'échecs au hasard de `entry.spec.js`.
 - Dans ce worktree, `/vendor/hls.js` et `/admin` répondaient 404, car `sendFile` refuse un
   chemin absolu qui contient un dossier commençant par un point. Corrigé.
 
