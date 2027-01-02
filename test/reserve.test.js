@@ -137,14 +137,40 @@ test('a full budget lets the past go first, then the farthest film, and keeps tw
   assert.ok(reserve.bytes <= 60 * MB); await settle();
   assert.deepEqual(held(), [1, 2, 3, 4, 5, 6]); assert.equal(reserve.bytes, 60 * MB);
   position = 13; reserve.take(list[3]); await settle();
-  assert.deepEqual(held(), [3, 4, 5, 6, 7, 8]);
+  // hls.js has the third one by now.
+  assert.deepEqual(held(), [4, 5, 6, 7, 8, 9]);
   // Other things use the same memory now: the end of the window goes.
   reserve.spent = () => 20 * MB; reserve.trim();
-  assert.deepEqual(held(), [3, 4, 5, 6]);
+  assert.deepEqual(held(), [4, 5, 6, 7]);
   // Segments too big for the budget: two all the same.
   const tv = new Reserve({ budget: 32 * MB, parallel: 1, segmentBytes: 35 * MB, fragments: () => list, fetch: async () => new ArrayBuffer(35 * MB) });
   created.push(tv); tv.take(list[0]); tv.refill(); await settle();
   assert.deepEqual([...tv.entries.values()].map(({ frag }) => frag.sn), [1, 2]);
+});
+
+// A small budget against a buffer of hls.js that holds thirty seconds: what it was given used to
+// take the place of what it needs next, which was then fetched again and again.
+test('a budget smaller than the buffer of hls.js still downloads two segments ahead, once each', async () => {
+  for (const [size, duration] of [[11, 4], [16.5, 6], [35, 10], [60, 10]]) {
+    let position = 0, asked = [];
+    const list = track('main', 0, 60, duration);
+    const reserve = new Reserve({ budget: 96 * MB, parallel: 1, maxParallel: 1, fragments: type => type === 'main' ? list : null, position: () => position, now: () => 0, segmentBytes: size * MB,
+      fetch: (url, signal) => new Promise((resolve, reject) => { asked.push(url); if (asked.length > 200) throw new Error('fetched in a loop'); setImmediate(() => resolve({ byteLength: size * MB })); signal.addEventListener('abort', () => reject(Object.assign(new Error(), { name: 'AbortError' }))); }) });
+    created.push(reserve);
+    const settle = async () => { for (let i = 0; i < 40; i++) await tick(); };
+    for (let sn = 0; sn < 20; sn++) {
+      // hls.js stays thirty seconds ahead of a picture that stands, then moves.
+      position = Math.max(0, (sn + 1) * duration - 30);
+      if (!reserve.take(list[sn])) reserve.keep(list[sn], { byteLength: size * MB });
+      reserve.refill();
+      await settle(); reserve.refill(); await settle();
+      const next = [list[sn + 1], list[sn + 2]].map(frag => Boolean(reserve.entries.get(frag.url)?.data));
+      assert.deepEqual(next, [true, true], `${size} MB, ${duration} s, after ${sn}`);
+      // Two heavy segments may exceed the budget, nothing else may.
+      assert.ok(reserve.bytes <= Math.max(96, 2 * size) * MB, `${reserve.bytes / MB} MB`);
+    }
+    assert.deepEqual(asked.filter((url, i) => asked.indexOf(url) !== i), [], `${size} MB`);
+  }
 });
 
 test('what hls.js fetched itself is kept, and a picture it waits for clears the link', async () => {

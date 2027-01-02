@@ -131,16 +131,17 @@ export class Reserve {
   // distant link, it is the one that keeps it busy.
   until(anchor) { return Math.max(this.position() + this.ahead, anchor.start + Math.min(this.ahead, NEXT_SECONDS)); }
 
-  // Out of the window, or over the budget: the past goes first, the oldest first, then the
-  // farthest film to come. `room` is what is about to be added.
+  // Out of the window, or over the budget: the past goes first, then what hls.js has already been
+  // given, the oldest first, then the farthest film to come. `room` is what is about to be added.
   trim(room = 0) {
     for (const [url, entry] of this.entries) if (!this.wanted(entry.frag)) this.drop(url, entry);
     if (this.bytes + room <= this.budget) return true;
     const position = this.position(), all = [...this.entries.values()].sort((a, b) => a.frag.start - b.frag.start);
-    const past = all.filter(({ frag }) => frag.start + frag.duration <= position);
-    for (const entry of past) { this.drop(entry.frag.url, entry); if (this.bytes + room <= this.budget) return true; }
+    // Held twice, here and in the buffer of hls.js. One still on its way is what hls.js waits for.
+    const past = all.filter(({ frag }) => frag.start + frag.duration <= position), given = all.filter(entry => !past.includes(entry) && entry.data && !this.after(entry.frag));
+    for (const entry of [...past, ...given]) { this.drop(entry.frag.url, entry); if (this.bytes + room <= this.budget) return true; }
     if (room) return false;
-    const coming = all.filter(({ frag }) => frag.type === 'main' && frag.start + frag.duration > position);
+    const coming = all.filter(({ frag }) => frag.type === 'main' && this.after(frag));
     while (coming.length > KEEP_AT_LEAST && this.bytes > this.budget) { const entry = coming.pop(); this.drop(entry.frag.url, entry); }
     return this.bytes <= this.budget;
   }
@@ -164,11 +165,10 @@ export class Reserve {
     return best;
   }
 
-  // How many picture segments are held or on their way after the one hls.js last asked for.
-  coming() {
-    const sn = this.anchors.main?.sn ?? Infinity;
-    return [...this.entries.values()].filter(({ frag }) => frag.type === 'main' && frag.sn > sn).length;
-  }
+  // Beyond what hls.js last asked for.
+  after({ type, sn }) { return sn > (this.anchors[type]?.sn ?? Infinity); }
+  // How many picture segments are held or on their way there.
+  coming() { return [...this.entries.values()].filter(({ frag }) => frag.type === 'main' && this.after(frag)).length; }
 
   refill() {
     if (this.destroyed) return;
