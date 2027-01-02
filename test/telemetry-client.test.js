@@ -628,7 +628,7 @@ const fakeClock = t => {
 };
 
 test('[F02] un arrêt de l\'image est journalisé avec sa durée, son avance et la dernière action', async t => {
-  const { posts } = stubBrowser(t);
+  const { posts, beacons } = stubBrowser(t);
   const clock = fakeClock(t);
   const { video, telemetry } = attach(t);
   const fire = type => video.listeners[type].forEach(fn => fn({ type }));
@@ -651,7 +651,8 @@ test('[F02] un arrêt de l\'image est journalisé avec sa durée, son avance et 
     { ms: 700, ahead: 29.5, phase: 'playing', act: 'track-subs', actMs: 4, paused: true });
   // Encore figé à la sortie : l'arrêt est journalisé quand même.
   fire('waiting'); clock.advance(2000); telemetry.dispose();
-  telemetry.dispose();
+  const last = (await Promise.all(beacons.map(({ body }) => body.text()))).flatMap(text => JSON.parse(text).events);
+  assert.deepEqual(last.filter(event => event.type === 'stall').map(({ ms, open }) => ({ ms, open })), [{ ms: 2000, open: true }]);
 });
 
 test('[F02] le plus long silence de la websocket est publié par tranche de dix secondes', async t => {
@@ -694,7 +695,7 @@ test('les capacités sondent le codec réel du film', async t => {
   const asked = [];
   navigator.mediaCapabilities.decodingInfo = async config => { asked.push(config.video.contentType); return { supported: true, smooth: true, powerEfficient: true }; };
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
-  const movie = { id: 'm1', renditions: [{ id: 'original', codec: 'hevc', codecs: 'hvc1.2.4.L153.B0', width: 3840, height: 2160, streamIndex: 0 }] };
+  const movie = { id: 'm1', renditions: [{ id: 'original', codec: 'hevc', codecs: 'hvc1.2.4.L153.B0,mp4a.40.2', width: 3840, height: 2160, streamIndex: 0 }] };
   const { telemetry } = attach(t, { movie });
   await settle(); t.mock.timers.tick(5000); await settle();
   assert.equal(asked[0], 'video/mp4; codecs="hvc1.2.4.L153.B0"');

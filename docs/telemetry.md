@@ -325,9 +325,10 @@ Une ligne par transition, jamais par battement (`tickMs` = 200 ms) :
 - `member` — signature d'attente (une ligne par changement) : `{waiting,
   reason, blockers, failure, buffered, needed}`.
 - `summary` — bilan à la suppression, à l'expiration et à l'arrêt du serveur (`reason`) :
-  `{played, freezes, frozen, causes, members, pauses}`, en secondes. Un gel va de `playing`
-  jusqu'à l'image suivante, hors déplacement et pause volontaires. `causes`, `members` et
-  `pauses` donnent `{n, s}` par clé, les pauses sont comptées à part.
+  `{played, freezes, frozen, causes, members, pauses, departures}`, en secondes. Un gel va de `playing`
+  jusqu'à l'image suivante, hors déplacement et pause volontaires. `causes`, `members`,
+  `pauses` (voulues) et `departures` (quelqu'un est parti ou a été coupé, la séance
+  attend un clic) donnent `{n, s}` par clé.
 - `voice` — `{kind, utterance, seq, speaker, bytes, ms, error, retryAfter,
   calls}` sans aucun contenu de texte.
 - `webcam` — `{kind, from, to, active}` (`status`, `signal`, `peer-joined`,

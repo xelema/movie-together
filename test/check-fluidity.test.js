@@ -1,13 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { CRITERIA, browserResults, judge, unitResults } from '../scripts/check-fluidity.js';
+import { CRITERIA, browserResults, judge, select, unexpectedSkips, unitResults } from '../scripts/check-fluidity.js';
 
 test('the score covers the criteria of the roadmap, no more and no less', async () => {
   const roadmap = await readFile(new URL('../docs/fluidity-roadmap.md', import.meta.url), 'utf8');
   const wanted = [...roadmap.matchAll(/^\| (F\d\d) \| (\w+) \|.*$/gm)].map(([line, id, lot]) => [id, lot === 'tous' ? null : Number(lot), line.includes('--full')]);
   assert.equal(wanted.length, 41);
   assert.deepEqual(CRITERIA.map(({ id, lot, long }) => [id, lot, long]), wanted);
+});
+
+test('a mistyped selection is refused rather than scored', () => {
+  for (const argv of [['--lot', '9'], ['--only', 'f18'], ['--only', 'F18,F99'], ['--lots', '4'], ['--only']]) assert.throws(() => select(argv), argv.join(' '));
+  assert.deepEqual(select(['--lot=4']).chosen.map(({ id }) => id), select(['--lot', '4']).chosen.map(({ id }) => id));
+  assert.equal(select([]).run.length, 39);
+  assert.equal(select(['--full']).run.length, 41);
+  assert.deepEqual(unexpectedSkips('ok 1 - fine\nok 2 - needs a codec # SKIP none here'), ['needs a codec']);
 });
 
 test('absent, skipped, failed or flaky, a criterion does not count', () => {

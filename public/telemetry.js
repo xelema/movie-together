@@ -143,7 +143,8 @@ const mediaCaps = async (rendition, bitrate) => {
   const trim = info => info && { supported: !!info.supported, smooth: !!info.smooth, powerEfficient: !!info.powerEfficient };
   const probe = async video => trim(await ag(() => nav().mediaCapabilities?.decodingInfo({ type: 'file', video })));
   const out = {};
-  const codecs = rendition?.codecs || FFMPEG_TO_RFC[rendition?.codec];
+  // Le manifeste nomme aussi le codec audio, et une configuration vidéo n'en accepte qu'un.
+  const codecs = rendition?.codecs?.split(',')[0] || FFMPEG_TO_RFC[rendition?.codec];
   if (codecs) {
     const video = { contentType: `video/mp4; codecs="${codecs}"`, width: rendition.width, height: rendition.height,
       bitrate: bitrate ?? 4_000_000, framerate: 24 };
@@ -328,6 +329,14 @@ export function attachTelemetry(player, video, roomId, options = {}) {
 
   // Déclaration des événements du contrat.
 
+  // De `waiting` à `playing`. L'action qui précède de peu l'arrêt en est souvent la cause.
+  const endStall = open => {
+    if (!stall) return;
+    const { at, ...fields } = stall;
+    stall = undefined;
+    push('stall', { ms: Math.round(now() - at), ...fields, open });
+  };
+
   const sessionEnd = reason => {
     if (sessionEnded) return;
     sessionEnded = true;
@@ -498,7 +507,7 @@ export function attachTelemetry(player, video, roomId, options = {}) {
 
   // Les sondages document, fenêtre, réseau et erreurs.
   const onVisibility = () => { if (g(() => doc()?.hidden)) beacon(); };
-  const onPageHide = () => { push('lifecycle', { ev: 'pagehide' }); sessionEnd('pagehide'); beacon(); };
+  const onPageHide = () => { push('lifecycle', { ev: 'pagehide' }); endStall(true); sessionEnd('pagehide'); beacon(); };
   const onFreeze = ev => push('lifecycle', { ev: ev?.type ?? 'freeze' });
   const onOnline = online => push('net', { online, conn: connection() });
 
@@ -593,13 +602,6 @@ export function attachTelemetry(player, video, roomId, options = {}) {
   for (const name of ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'play', 'pause', 'waiting',
     'stalled', 'seeked', 'emptied', 'ratechange', 'durationchange', 'volumechange', 'ended'])
     listen(video, name, () => push(`video-${name}`, videoFields()));
-  // De `waiting` à `playing`. L'action qui précède de peu l'arrêt en est souvent la cause.
-  const endStall = open => {
-    if (!stall) return;
-    const { at, ...fields } = stall;
-    stall = undefined;
-    push('stall', { ms: Math.round(now() - at), ...fields, open });
-  };
   listen(video, 'waiting', () => {
     const { pos, ahead } = videoFields();
     stall ??= { at: now(), pos, ahead, phase: g(() => player.state?.phase), act: lastAction?.act,
@@ -607,7 +609,7 @@ export function attachTelemetry(player, video, roomId, options = {}) {
   });
   listen(video, 'pause', () => { if (stall) stall.paused = true; });
   listen(video, 'playing', () => endStall());
-  listen(video, 'emptied', () => { stall = undefined; });
+  listen(video, 'emptied', () => endStall(true));
   listen(video, 'seeking', () => {
     const to = g(() => player.position());
     push('video-seeking', { from: r2(lastPos), to: r2(to), delta: r2(Number.isFinite(to) && Number.isFinite(lastPos) ? to - lastPos : undefined), ...videoFields() });

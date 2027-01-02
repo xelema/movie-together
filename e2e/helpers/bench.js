@@ -50,7 +50,8 @@ export function freezesOf(samples, from = -Infinity, to = Infinity) {
     const wall = (now.at - before.at) / 1000, moved = now.time - before.time;
     // A jump, either way, is the picture changing place: it neither plays nor makes up for a stop.
     const still = Math.max(0, wall - (moved > 0 && moved < wall * 3 + 0.5 ? moved : 0));
-    if (still > wall / 2) {
+    // Most of the interval, or enough to be a freeze by itself when the page was too busy to be sampled.
+    if (still > wall / 2 || still > FREEZE_S) {
       run ??= { at: before.at, seconds: 0, causes: new Set(), ahead: before.ahead };
       run.seconds += still; movingSince = null;
       if (now.phase && now.phase !== 'playing') run.causes.add(`${now.phase}:${now.cause}`);

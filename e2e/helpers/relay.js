@@ -17,10 +17,13 @@ export async function startRelay(targetPort) {
     if (relay.mode === 'refuse' && relay.scope === 'all') return client.destroy();
     const upstream = net.connect(targetPort, '127.0.0.1');
     // Both ways: [to the server, to the browser].
-    const pair = { client, upstream, kind: 'page', queues: [[], []], waiting: 0 };
+    const pair = { client, upstream, kind: 'page', queues: [[], []], waiting: 0, gone: [false, false] };
     pairs.add(pair);
     client.setNoDelay(true); upstream.setNoDelay(true);
-    for (const socket of [client, upstream]) { socket.on('error', () => kill(pair)); socket.on('close', () => kill(pair)); }
+    // One side hanging up reaches the other after what it had already sent, and not at all
+    // while the link is silent: that is what makes a dead Wi-Fi worse than a cut.
+    client.on('close', () => { pair.gone[0] = true; }); upstream.on('close', () => { pair.gone[1] = true; });
+    for (const socket of [client, upstream]) socket.on('error', () => {});
     client.on('data', data => {
       // A browser reuses its connections: what one carries is known from its latest request.
       const line = data.subarray(0, 64).toString('latin1');
@@ -45,9 +48,10 @@ export async function startRelay(targetPort) {
         const queue = pair.queues[way];
         while (queue.length && queue[0].at <= now) {
           const { data } = queue.shift();
-          to.write(data);
+          if (!to.destroyed) to.write(data);
           if (way) { pair.waiting -= data.length; relay.down += data.length; }
         }
+        if (pair.gone[way] && !queue.length) { pairs.delete(pair); way ? to.end() : to.destroy(); }
       });
       if (pair.waiting <= QUEUE_BYTES / 2 && pair.upstream.isPaused()) pair.upstream.resume();
     }

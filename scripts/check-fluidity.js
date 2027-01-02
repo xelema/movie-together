@@ -86,6 +86,23 @@ export function browserResults(report) {
   return results;
 }
 
+// The one unit test that cannot run on Windows: CI runs it. Any other skip is a failure.
+const WINDOWS_ONLY_SKIP = 'production is kept only when the running commit has the same image and container';
+export const unexpectedSkips = tap => [...tap.matchAll(/^\s*ok \d+ - (.*?) # SKIP/gmi)].map(match => match[1])
+  .filter(name => !(process.platform === 'win32' && name === WINDOWS_ONLY_SKIP));
+
+export function select(argv) {
+  const known = new Set(['--full', '--lot', '--only']);
+  const args = argv.flatMap(arg => arg.startsWith('--') ? arg.split('=') : [arg]);
+  const value = name => { const at = args.indexOf(name); return at < 0 ? null : (args[at + 1] ?? '').split(','); };
+  const full = args.includes('--full'), lots = value('--lot')?.map(Number), only = value('--only');
+  const chosen = CRITERIA.filter(criterion => (only ? only.includes(criterion.id) : lots ? lots.includes(criterion.lot) : true));
+  const stray = args.filter(arg => arg.startsWith('--') && !known.has(arg));
+  const unknown = (only ?? lots ?? []).filter(name => !CRITERIA.some(criterion => (only ? criterion.id : criterion.lot) === name));
+  if (stray.length || unknown.length || !chosen.length) throw new Error(`critère, lot ou option inconnus : ${[...stray, ...unknown].join(', ') || argv.join(' ')}`);
+  return { full, partial: Boolean(lots || only), chosen, run: chosen.filter(criterion => full || only || !criterion.long) };
+}
+
 // A criterion holds when each place it must be proven in ran at least one of its tests, all green.
 export function judge(criterion, results) {
   const mine = results.filter(result => result.id === criterion.id);
@@ -103,11 +120,7 @@ const start = (args, { env = {}, quiet = false } = {}) => new Promise(resolve =>
 });
 
 async function main(argv) {
-  const value = name => { const at = argv.indexOf(name); return at < 0 ? null : argv[at + 1]?.split(','); };
-  const full = argv.includes('--full'), lots = value('--lot')?.map(Number), only = value('--only');
-  const partial = Boolean(lots || only);
-  const chosen = CRITERIA.filter(criterion => (only ? only.includes(criterion.id) : lots ? lots.includes(criterion.lot) : true));
-  const run = chosen.filter(criterion => full || only || !criterion.long);
+  const { partial, chosen, run } = select(argv);
   const folder = path.resolve(ROOT, process.env.FLUIDITY_REPORT || 'data/fluidity');
   await mkdir(folder, { recursive: true });
   const results = [], seconds = {};
@@ -120,9 +133,11 @@ async function main(argv) {
     const filter = wants('F38') ? [] : [`--test-name-pattern=\\[(${unit.map(criterion => criterion.id).join('|')})\\]`];
     const { code, output } = await timed(wants('F38') ? 'npm test' : 'tests unitaires', () => start([...env, '--test', '--test-reporter=tap', ...filter, 'test/*.test.js'], { quiet: true }));
     results.push(...unitResults(output));
-    const skipped = Number(/^# skipped (\d+)/m.exec(output)?.[1] ?? 0);
-    if (wants('F38')) results.push({ id: 'F38', ok: code === 0, name: 'npm test', measures: [`${/^# pass (\d+)/m.exec(output)?.[1]} tests, ${skipped} sautés`],
-      error: [...output.matchAll(/^not ok \d+ - (.*)$/gm)].map(match => match[1]).join(' / ') });
+    const skips = unexpectedSkips(output), broken = [...output.matchAll(/^not ok \d+ - (.*)$/gm)].map(match => match[1]);
+    if (wants('F38')) results.push({ id: 'F38', ok: code === 0 && !skips.length, name: 'npm test', measures: [`${/^# pass (\d+)/m.exec(output)?.[1]} tests, ${/^# skipped (\d+)/m.exec(output)?.[1]} sauté`],
+      error: [...broken, ...skips.map(name => `sauté : ${name}`)].join(' / ') });
+    // A file that no longer loads takes its criteria away without naming them.
+    else if (code !== 0) for (const { id } of unit) results.push({ id, where: U, name: 'suite en erreur', ok: false, error: broken.join(' / ') || `code ${code}` });
   }
   const browser = run.filter(criterion => criterion.where?.some(where => where !== U));
   if (browser.length) {
@@ -135,10 +150,10 @@ async function main(argv) {
   for (const [id, name] of [['F39', C], ['F40', F]]) if (wants(id)) {
     const { code, output } = await timed(`npm run test:e2e (${name})`, () => start([...env, 'node_modules/@playwright/test/cli.js', 'test', `--project=${name}`, '--reporter=list'], { env: { MOZ_DISABLE_GPU_SANDBOX: '1' } }));
     const count = word => Number(new RegExp(`^\\s+(\\d+) ${word}`, 'm').exec(output)?.[1] ?? 0);
-    results.push({ id, ok: code === 0 && !count('flaky'), name, measures: [`${count('passed')} tests, ${count('skipped')} sautés`], error: `${count('failed')} en échec, ${count('flaky')} instables` });
+    results.push({ id, ok: code === 0 && !count('flaky') && !count('skipped'), name, measures: [`${count('passed')} tests, ${count('skipped')} sautés`], error: `${count('failed')} en échec, ${count('flaky')} instables, ${count('skipped')} sautés` });
   }
   if (wants('F41')) {
-    const { code } = await timed('npm run test:colors', () => start([...env, 'scripts/check-colors.js'], { env: { MOZ_DISABLE_GPU_SANDBOX: '1' } }));
+    const { code } = await timed('npm run test:colors', () => start([...env, 'scripts/check-colors.js'], { env: { MOZ_DISABLE_GPU_SANDBOX: '1', COLOR_TEST_STRICT: '1' } }));
     results.push({ id: 'F41', ok: code === 0, name: 'test:colors' });
   }
 
@@ -164,4 +179,4 @@ async function main(argv) {
   return score === (partial ? run.length : CRITERIA.length) ? 0 : 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2)).catch(error => { console.error(error.message); return 2; });

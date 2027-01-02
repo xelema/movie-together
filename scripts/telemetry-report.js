@@ -137,7 +137,7 @@ function clientReport(file, events) {
   const phases = of(events, 'phase').map(event => `${event.from}->${event.to}`);
   console.log(`stalls : ${stalls} · seeks : ${seeks.length} · reconnexions ws : ${reconnects.length} · phases : ${phases.join(', ') || 'stable'}`);
   const stops = of(events, 'stall');
-  if (stops.length) console.log(`arrêts de l'image : ${stops.map(stall => `${ms(stall.ms)}${stall.open ? '+' : ''} avec ${fmt(stall.ahead)} s d'avance${stall.act ? ` (${stall.act} ${ms(stall.actMs)} avant)` : ''}`).slice(-8).join(' · ')}`);
+  if (stops.length) console.log(`arrêts de l'image : ${stops.map(stall => `${ms(stall.ms)}${stall.open ? '+' : ''}${stall.paused ? ' (séance arrêtée entre-temps)' : ''} avec ${fmt(stall.ahead)} s d'avance${stall.act ? ` (${stall.act} ${ms(stall.actMs)} avant)` : ''}`).slice(-8).join(' · ')}`);
   const gaps = ticks.map(tick => tick.wsGapMax).filter(Number.isFinite), lags = ticks.map(tick => tick.lag).filter(Number.isFinite);
   if (gaps.length) console.log(`silence de la websocket : pire ${ms(Math.max(...gaps))} · médian par 10 s ${ms(median(gaps))}`);
   if (lags.length) console.log(`fil principal bloqué : ${lags.length} battements en retard · pire ${ms(Math.max(...lags))}`);
@@ -208,9 +208,20 @@ function clientReport(file, events) {
 // Ce que les spectateurs ont subi, recalculé depuis les phases : un journal coupé net
 // n'a pas de ligne `summary`, et un journal ancien n'en a jamais eu.
 function freezeReport(events, phases, last) {
-  const meter = createFreezeMeter();
-  for (const phase of phases) meter.phase(phase);
-  const { played, freezes, frozen, causes, members, pauses } = meter.summary(last);
+  // Une séance rouverte sous le même code écrit dans le même fichier, parfois des heures
+  // plus tard : chacune a son compteur, arrêté à sa dernière ligne.
+  const sums = { played: 0, freezes: 0, frozen: 0, causes: {}, members: {}, pauses: {}, departures: {} };
+  const starts = phases.filter((phase, i) => !i || phase.from === null);
+  for (const [i, start] of starts.entries()) {
+    const next = starts[i + 1], meter = createFreezeMeter();
+    const own = list => list.filter(event => event.at >= start.at && (!next || event.at < next.at));
+    for (const phase of own(phases)) meter.phase(phase);
+    for (const [key, value] of Object.entries(meter.summary(next ? own(events).at(-1).at : last))) {
+      if (typeof value === 'number') sums[key] += value;
+      else for (const [name, { n, s }] of Object.entries(value)) { const row = sums[key][name] ??= { n: 0, s: 0 }; row.n += n; row.s += s; }
+    }
+  }
+  const { played, freezes, frozen, causes, members, pauses, departures } = sums;
   if (!played) return;
   const names = new Map(of(events, 'identify').map(event => [event.member, event.to]));
   const list = (table, name = key => key) => Object.entries(table).map(([key, { n, s }]) => `${name(key)}×${n} (${fmt(s)} s)`).join(' · ');
@@ -218,6 +229,7 @@ function freezeReport(events, phases, last) {
   if (freezes) console.log(`  par cause : ${list(causes)}`);
   if (Object.keys(members).length) console.log(`  par membre : ${list(members, id => names.get(id) ?? String(id).slice(0, 8))}`);
   if (Object.keys(pauses).length) console.log(`  pauses : ${list(pauses)}`);
+  if (Object.keys(departures).length) console.log(`  arrêts par départ ou coupure : ${list(departures)}`);
 }
 
 function serverReport(file, events) {

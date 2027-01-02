@@ -38,7 +38,8 @@ test('[F01] a journal with two freezes and a pause counts two freezes and their 
   assert.equal(summary.played, 90);
   assert.deepEqual(summary.causes, { 'stale-report': { n: 1, s: 3 }, 'low-buffer': { n: 1, s: 1.5 } });
   assert.deepEqual(summary.members, { [BOB]: { n: 1, s: 3 }, [ALICE]: { n: 1, s: 1.5 } });
-  assert.deepEqual(summary.pauses, { pause: { n: 1, s: 60 }, end: { n: 1, s: 10 } });
+  assert.deepEqual(summary.pauses, { pause: { n: 1, s: 60 } });
+  assert.deepEqual(summary.departures, {});
 });
 
 test('[F01] the telemetry report prints those two freezes, by cause, by member and per hour of film', t => {
@@ -55,6 +56,19 @@ test('[F01] the telemetry report prints those two freezes, by cause, by member a
   assert.match(out, /pauses : pause×1 \(60 s\)/);
 });
 
+test('the time the server was down is neither film nor freeze', t => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'freezes-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'ABCD-server.ndjson');
+  // It died during a freeze and came back a day later under the same code, in the same file.
+  writeFileSync(file, [phase(0, null, 'paused', 'load'), phase(0, 'paused', 'playing', 'play'), phase(60, 'playing', 'buffering', 'not-ready'),
+    { type: 'member', at: T + 62_000 }, phase(86_400, null, 'paused', 'load'), phase(86_400, 'paused', 'playing', 'play'),
+    phase(86_460, 'playing', 'paused', 'leave'), { type: 'member', at: T + 86_470_000 }].map(line => JSON.stringify(line)).join('\n') + '\n');
+  const out = execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/telemetry-report.js', import.meta.url)), file], { encoding: 'utf8' });
+  assert.match(out, /gels subis : 1, 2 s, soit 30 par heure de film \(2 min jouées\)/);
+  assert.match(out, /arrêts par départ ou coupure : leave×1 \(10 s\)/);
+});
+
 test('a freeze ends where somebody moves the film or pauses it, and one still open is counted', () => {
   const meter = createFreezeMeter();
   for (const event of [
@@ -68,6 +82,7 @@ test('a freeze ends where somebody moves the film or pauses it, and one still op
     phase(50, 'playing', 'buffering', 'low-buffer'),
     // Somebody else gets stuck meanwhile: the same stop, under the cause that opened it.
     phase(52, 'buffering', 'buffering', 'join'),
+    phase(53, 'buffering', 'buffering', 'play'),
   ]) meter.phase(event);
   const summary = meter.summary(T + 55_000);
   assert.equal(summary.freezes, 3);

@@ -5,11 +5,13 @@
 //
 // A freeze runs from `playing` to the picture moving again. Moving the film or
 // pausing it is somebody's choice: it opens no freeze, and it closes the one under way.
+// A viewer who leaves pauses the film too, but nobody chose that: it is counted apart.
 const ASKED = new Set(['play', 'pause', 'seek', 'load', 'end', 'leave']);
+const PAUSES = { pause: 'pauses', leave: 'departures' };
 const seconds = ms => Math.round(ms / 100) / 10;
 
 export function createFreezeMeter() {
-  let playingSince = null, played = 0, freeze = null, pause = null, tables = { causes: {}, members: {}, pauses: {} };
+  let playingSince = null, played = 0, freeze = null, pause = null, tables = { causes: {}, members: {}, pauses: {}, departures: {} };
   const add = (table, key, ms) => { const row = tables[table][key] ??= { n: 0, ms: 0 }; row.n++; row.ms += Math.max(0, ms); };
   const closeFreeze = at => {
     if (!freeze) return;
@@ -17,7 +19,7 @@ export function createFreezeMeter() {
     for (const id of freeze.members) add('members', id, at - freeze.at);
     freeze = null;
   };
-  const closePause = at => { if (pause) add('pauses', pause.cause, at - pause.at); pause = null; };
+  const closePause = at => { if (pause) add(PAUSES[pause.cause], pause.cause, at - pause.at); pause = null; };
   const rows = table => Object.fromEntries(Object.entries(tables[table]).map(([key, { n, ms }]) => [key, { n, s: seconds(ms) }]));
   return {
     // `lead`: how long after the move the common start falls, in milliseconds.
@@ -28,10 +30,10 @@ export function createFreezeMeter() {
         return;
       }
       if (playingSince !== null) { played += Math.max(0, at - playingSince); playingSince = null; }
-      const asked = ASKED.has(cause);
-      if (asked) closeFreeze(at);
-      if (to === 'paused') { closeFreeze(at); if (['playing', 'buffering'].includes(from) && cause !== 'load') pause ??= { at, cause }; }
-      else if (from === 'playing' && !asked) freeze = { at, cause, members: stuck.map(member => member.id) };
+      if (to === 'paused') { closeFreeze(at); if (['playing', 'buffering'].includes(from) && PAUSES[cause]) pause ??= { at, cause }; }
+      // Asking a frozen film to play changes nothing to its freeze.
+      else if (ASKED.has(cause)) { if (cause !== 'play') closeFreeze(at); }
+      else if (from === 'playing') freeze = { at, cause, members: stuck.map(member => member.id) };
     },
     // What is still open counts up to `at`, and stays open.
     summary(at) {
@@ -41,7 +43,8 @@ export function createFreezeMeter() {
       const stops = Object.values(tables.causes);
       const result = { played: seconds(ms), freezes: stops.reduce((sum, { n }) => sum + n, 0),
         frozen: seconds(stops.reduce((sum, row) => sum + row.ms, 0)),
-        causes: rows('causes'), members: rows('members'), pauses: rows('pauses') };
+        causes: rows('causes'), members: rows('members'),
+        pauses: rows('pauses'), departures: rows('departures') };
       ({ freeze, pause } = open); tables = saved;
       return result;
     },

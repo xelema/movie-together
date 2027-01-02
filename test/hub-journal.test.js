@@ -194,7 +194,7 @@ test('[F02] the journal says who stopped the film and why, how sockets closed, a
   assert.equal(summary.causes['not-ready'].n, 1);
   assert.ok(summary.frozen >= 0.3 && summary.frozen < 3, `frozen ${summary.frozen}`);
   assert.equal(summary.members[memberId].n, 1);
-  assert.equal(summary.pauses.leave.n, 1);
+  assert.equal(summary.departures.leave.n, 1);
 });
 
 test('a séance still open when the server stops is summed up too', async t => {

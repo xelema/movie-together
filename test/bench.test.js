@@ -26,4 +26,7 @@ test('a page that could not be sampled is no freeze when its film moved on', () 
   const samples = film(10, () => 1);
   samples.splice(30, 15);
   assert.deepEqual(freezesOf(samples), []);
+  // The same gap, with less than half of it lost, is one.
+  for (const sample of samples.slice(30)) sample.time -= 0.6;
+  assert.equal(freezesOf(samples)[0].seconds, 0.6);
 });
