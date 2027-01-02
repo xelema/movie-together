@@ -18,7 +18,7 @@ import { findOffsetInWorker } from './subtitle-sync.js';
 import { createRoomHub } from './sync/hub.js';
 import { createJournal } from './telemetry.js';
 import { createJobs } from './jobs.js';
-import { createState, fingerprint, readState, takeOldRooms } from './state.js';
+import { createState, fingerprint, forgetOldRooms, oldProbeRooms, readState } from './state.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const ID = /^[a-f0-9-]{36}$/;
@@ -75,7 +75,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
   const accounts = passwords ?? { 'fr-ko': password };
   // The last run's sessions and séances. Its salt as well: what a session keeps of the password
   // it was opened with can only be compared under the same one.
-  const saved = readState(store.root), oldRooms = takeOldRooms(store.root);
+  const saved = readState(store.root), oldRooms = oldProbeRooms(store.root);
   const salt = /^[a-f0-9]{64}$/.test(saved?.salt ?? '') ? Buffer.from(saved.salt, 'hex') : randomBytes(32), hashes = {};
   for (const role of Object.keys(ACCOUNT_LANGUAGES)) {
     const secret = accounts[role];
@@ -97,6 +97,9 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     mediaSrc: ["'self'", 'blob:', 'mediastream:'], workerSrc: ["'self'", 'blob:'],
     connectSrc: ["'self'", 'stun:'], upgradeInsecureRequests: secure ? [] : null,
   } }, strictTransportSecurity: secure ? undefined : false }));
+  // Once the last state is written, nothing more may change: the next run would not know of it.
+  let closing = false;
+  app.use((req, res, next) => closing && !['GET', 'HEAD'].includes(req.method) ? res.status(503).set('Retry-After', '5').json({ error: 'Le serveur redémarre, réessayez dans un instant.' }) : next());
   const sessionFor = request => {
     const token = request.headers.cookie?.split(';').map(value => value.trim()).find(value => value.startsWith('sid='))?.slice(4);
     if (!token) return null;
@@ -193,7 +196,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     sessions: [...sessions].filter(([, session]) => session.expires > Date.now()).map(([key, { admin, adminRole, adminLanguages, rooms, expires }]) =>
       ({ key, admin, adminRole, adminLanguages, rooms: [...rooms], expires, ...(admin ? { stamp: stamp(adminRole) } : {}) })),
     rooms: hub.save(session => session.key) }) });
-  state.write();
+  if (state.write()) forgetOldRooms(store.root);
   const pruneSessions = () => {
     const now = Date.now();
     for (const [key, existing] of sessions) if (existing.expires <= now) endSession(key);
@@ -810,7 +813,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
   // The order matters: what the closing sockets do to the rooms must not be written, and a
   // viewer in the middle of a 35 MB segment must not hold the restart until its end.
   const close = async () => {
-    state.seal();
+    closing = true; state.seal();
     clearInterval(cleaner); clearInterval(pruner); clearInterval(loopTimer); loop.disable();
     await hub.close();
     const drop = setTimeout(() => server.closeAllConnections(), DRAIN_MS);

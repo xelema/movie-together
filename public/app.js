@@ -283,7 +283,6 @@ const clockTime = minutes => minutes < 60 ? t(`${minutes} min`, `${minutes}분`,
 const forecastText = outlook => !outlook ? '' : outlook.state === 'ready' ? t('Prêt pour tout le film', '끝까지 재생 가능', 'Đủ nhanh cho cả phim')
   : outlook.state === 'wait' ? t(`Attendre ${outlook.minutes} min avant de lancer`, `시작 전 ${outlook.minutes}분 기다리세요`, `Chờ ${outlook.minutes} phút trước khi phát`)
   : t(`Risque de coupure vers ${clockTime(outlook.minutes)}`, `${clockTime(outlook.minutes)}쯤 끊길 수 있음`, `Có thể bị ngắt vào khoảng ${clockTime(outlook.minutes)}`);
-const gathering = member => member.blockers?.length === 1 && member.blockers[0] === 'ahead';
 
 const broken = new Set();
 // How long everybody waits for somebody before being offered to go on without them.
@@ -294,9 +293,9 @@ function updatePlayback(controller) {
   // The viewer never waits for themself: their own wait reads as loading.
   const blockers = roomMessage?.members.filter(member => member.waiting) ?? [];
   const waiting = blockers.filter(member => member.id !== controller.memberId)
-    .map(member => gathering(member) ? t(`${member.name} (prend de l’avance)`, `${member.name} (미리 받는 중)`, `${member.name} (đang tải trước)`) : member.reason ? `${member.name} (${why(member)})` : member.name);
+    .map(member => member.gathering ? t(`${member.name} (prend de l’avance)`, `${member.name} (미리 받는 중)`, `${member.name} (đang tải trước)`) : member.reason ? `${member.name} (${why(member)})` : member.name);
   // Everybody is ready but for the film somebody would rather have ahead.
-  const early = phase === 'buffering' && blockers.length > 0 && blockers.every(gathering);
+  const early = phase === 'buffering' && blockers.length > 0 && blockers.every(member => member.gathering);
   const needsSound = controller.activationBlocked;
   // A paused room waiting on the viewer's click is not loading: the overlay
   // would hide the central play button under an endless spinner.
@@ -948,8 +947,8 @@ function openPlayer(id, roomState, context) {
         }
       }
       const key = JSON.stringify([movie?.id, movie?.title, message.code, controller.memberId,
-        language(), message.members.map(({ id, name, waiting, absent, catching, failed, reason, blockers, failure, buffered, outlook }) =>
-          [outlook, id, name, waiting, absent, catching, failed, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
+        language(), message.members.map(({ id, name, waiting, absent, catching, failed, reason, blockers, failure, buffered, outlook, gathering }) =>
+          [outlook, gathering, id, name, waiting, absent, catching, failed, reason, blockers, failure, waiting && reason === 'low-buffer' ? Math.round(buffered ?? 0) : null])]);
       if (controller.roomUIKey === key) return;
       controller.roomUIKey = key;
       $('movie-title').textContent = movie?.title ?? ''; $('room-movie').value = movie?.id ?? '';

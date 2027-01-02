@@ -23,6 +23,7 @@ test('the room waits for the one that gathers film, and starts once it has enoug
   run(30, ahead);
   assert.equal(room.phase, 'buffering');
   assert.deepEqual(room.memberStatus('b').blockers, ['ahead']);
+  assert.equal(room.memberStatus('b').gathering, true); assert.equal(room.memberStatus('a').gathering, undefined);
   run(1);
   assert.equal(room.phase, 'playing');
 });

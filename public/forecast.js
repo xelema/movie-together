@@ -56,7 +56,8 @@ export function firstStop({ segments, position, rate, low, room = Infinity, ahea
     if (!left) continue;
     const gone = Math.max(start - ahead, first ? segments[first - 1].end : 0) - position;
     clock = Math.max(clock, gone > 0 ? wait + gone : 0) + left / rate;
-    if (clock > wait + Math.max(0, start - low - position)) return Math.max(position, start - low);
+    // The same sums in another order differ by a hair.
+    if (clock > wait + Math.max(0, start - low - position) + 0.001) return Math.max(position, start - low);
   }
   return null;
 }

@@ -102,14 +102,14 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     ...room.engine.memberStatus(id),
   }));
 
-  // Waiting diagnostics are for the host, guests only need the shared bit.
+  // Waiting diagnostics are for the host, guests only need the shared bit, and what they can act on.
   const statePayload = (room, snapshot, members, movie, { details = true } = {}) => ({
     type: 'state', roomId: room.id, code: room.code,
     probe: !!room.probe, languages: room.languages ?? room.voice?.pair ?? ['fr', 'ko'],
     ...(room.voice ? { voice: room.voice } : {}), ...(room.webcam ? { webcam: room.webcam } : {}),
     state: snapshot, movie,
     sync: { minBuffer: room.engine.minBuffer, lowBuffer: room.engine.lowBuffer },
-    members: details ? members : members.map(({ id, name, waiting, absent, catching, failed }) => ({ id, name, waiting, absent, catching, failed })),
+    members: details ? members : members.map(({ id, name, waiting, absent, catching, failed, gathering, outlook }) => ({ id, name, waiting, absent, catching, failed, gathering, outlook })),
   });
 
   const state = (room, { details = true } = {}) =>

@@ -245,3 +245,17 @@ test('an older page keeps its rules: its departure pauses, its second tab replac
   await until(() => !engine.members.has(second.id), 'gone at once');
   assert.equal(engine.wantsPlay, false);
 });
+
+test('a guest sees who gathers film and what each link promises, and can start without waiting', async t => {
+  const bed = await bench(t), a = await bed.open('a', { seat: 'a' }), b = await bed.open('b', { seat: 'b' });
+  await start(bed, a, b);
+  b.fields = { outlook: { state: 'risk', minutes: 72 }, bufferedUntil: bed.engine.positionAt() + 1 };
+  await until(() => bed.engine.phase === 'buffering', 'shortage');
+  b.fields = { outlook: { state: 'risk', minutes: 72 }, ready: false, blockers: ['ahead'] };
+  const seen = () => a.states.at(-1).members.find(member => member.id === b.id);
+  await until(() => seen().gathering, 'gathering');
+  assert.deepEqual(seen().outlook, { state: 'risk', minutes: 72 });
+  assert.equal('blockers' in seen(), false);
+  a.command('go');
+  await until(() => bed.engine.phase === 'playing', 'start at once');
+});

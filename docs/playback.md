@@ -535,8 +535,8 @@ le relancer. Le son et les pistes restent libres. En pause ou en attente, rien n
 
 - Une websocket muette depuis 4 s est remplacée, sans attendre une fermeture qui peut ne jamais
   venir. Une seule ouverture à la fois, abandonnée après 5 s.
-- L'horloge de la nouvelle connexion se remplit à part, et remplace l'ancienne après trois mesures,
-  ou tout de suite si le serveur a redémarré (`bootId`).
+- L'horloge de la nouvelle connexion se remplit à part, et remplace l'ancienne après trois mesures.
+  Si le serveur a redémarré (`bootId`), ce que dit la salle attend cette horloge.
 - **Rattraper seul.** Un lecteur en retard, ou resté en pause pendant que la salle joue, se
   déplace dans ce qu'il a chargé. Si la salle est ailleurs, il vise devant elle et l'attend, et
   chaque nouvelle visée va deux fois plus loin que la précédente.
@@ -668,8 +668,10 @@ Le temps accordé pour acquitter le départ se compte depuis l'annonce
 
 ## Arrivée dans une séance en cours
 
-Rejoindre une séance la fige pour tout le monde jusqu'à ce que l'arrivant ait
-`minBuffer` secondes de film. Le lecteur charge donc le film avant d'ouvrir le
+Rejoindre une séance qui joue n'arrête personne. L'arrivant rattrape le film par ses propres
+moyens (`catching`) et la salle ne l'attend qu'une fois en phase depuis deux secondes, avec
+`minBuffer` secondes de film. Une séance en pause, ou une page d'avant ce changement, l'attend
+comme les autres. Pour que l'arrivée soit courte, le lecteur charge le film avant d'ouvrir le
 WebSocket, pendant que le spectateur tape son pseudo. Il est alors « retenu »
 (`held`, `public/sync-player.js`) : la salle ne le connaît pas, il ne joue rien et ne
 demande pas le son. Annuler la boîte du pseudo le démonte.
@@ -691,16 +693,14 @@ Une fois le pseudo validé, la salle est relue, car le film ou la position ont p
 
 - La salle ne joue pas : le spectateur la rejoint aussitôt, il n'arrête personne.
 - La salle joue : il attend d'avoir `minBuffer` + 1 s devant elle, le son débloqué et une
-  image prête. La salle ne s'arrête alors que le temps de l'inscription et du départ
-  commun.
+  image prête, et entre donc presque en phase.
 
 Cette attente est bornée à 5 s après la validation. Sur un lien trop lent pour finir à
-temps, la salle attend le reste, comme avant. L'attente dépasse cette borne dans un seul
+temps, l'arrivant entre quand même, et rattrape. Au bout d'un moment il peut demander une pause. L'attente dépasse cette borne dans un seul
 cas : la salle n'a pas encore atteint le début de ce qui est chargé, et la rejoindre plus
 tôt ferait tout jeter. La borne vient d'une mesure à 280 ms d'aller-retour et 40 Mbit/s :
 jusqu'à 5 s, l'arrivant voit le film bouger au plus tard au même moment qu'en rejoignant
-tout de suite, et la salle s'arrête moins longtemps. À 6 s il attend plus d'une seconde de
-plus et la salle n'y gagne rien. L'événement `entry` du journal (`docs/telemetry.md`) donne l'attente
+tout de suite. À 6 s il attend plus d'une seconde de plus. L'événement `entry` du journal (`docs/telemetry.md`) donne l'attente
 et l'avance de chaque arrivée.
 
 ## Gestes sur la barre de progression

@@ -91,6 +91,13 @@ test('what the room loads before any start is not a wait', () => {
   assert.deepEqual(forecast(input), { state: 'ready' });
 });
 
+test('a fast link is ready whatever the weights and the speed, before anything is loaded', () => {
+  for (let i = 1; i <= 500; i++) {
+    const rate = 1000 + i * 7.3, segments = film({ seconds: 600 }).map((segment, n) => ({ ...segment, bytes: 1000 + (n * i * 37) % 900, left: 1000 + (n * i * 37) % 900 }));
+    assert.deepEqual(forecast({ segments, position: 0, rate, low: 3, start: 25 }), { state: 'ready' }, `${rate}`);
+  }
+});
+
 test('the bytes of a heavy passage count, not the average', () => {
   const segments = film({ seconds: 600, size: 500, held: 20 });
   for (const segment of segments.slice(20, 30)) segment.bytes = segment.left = 3000;

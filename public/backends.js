@@ -231,7 +231,7 @@ export class HlsJsBackend {
     // Not before the film itself is safe: what it needs next goes first on the link.
     this.sparing = sparing;
     // Subtitles too, once the viewer reads some: with none chosen, none is ever loaded.
-    if (this.reserve) this.side = new SideTracks({ fetch, position: () => video.currentTime, ahead: tv ? 120 : undefined,
+    if (this.reserve) this.side = new SideTracks({ fetch, position: () => video.currentTime, ahead: tv ? 120 : undefined, most: budget / 4,
       tracks: () => [...this.hls.audioTracks.filter((track, index) => index !== this.hls.audioTrack),
         ...this.hls.subtitleTrack < 0 ? [] : this.hls.subtitleTracks.filter((track, index) => index !== this.hls.subtitleTrack)].map(track => track.url),
       idle: () => !this.sparing && !this.reserve.urgent && this.reserve.seconds > SIDE_AFTER_SECONDS });

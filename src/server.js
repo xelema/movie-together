@@ -13,7 +13,6 @@ if (!origin || (process.env.PORT && origin.startsWith('http://localhost:'))) {
 const store = createStore(process.env.DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url)));
 await refreshStaleProbes(store);
 await measureDurations(store);
-await completeSegmentMaps(store);
 const application = createApplication({
   store,
   // Deux comptes admin dédiés, chacun figé sur sa paire de langues. La clé
@@ -30,6 +29,8 @@ const application = createApplication({
   voiceService: createVoiceService(),
 });
 application.server.listen(port, '0.0.0.0', () => console.log(`Movie Night écoute sur le port ${port}.`));
+// Weighing every segment of every old film takes a while, and nobody waits for it.
+completeSegmentMaps(store).catch(error => console.warn(`[movies] poids des segments : ${error.message}`));
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => {
   await application.close(); process.exit(0);
 });
