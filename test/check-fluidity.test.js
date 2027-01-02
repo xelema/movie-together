@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { readFile, readdir } from 'node:fs/promises';
 import { CRITERIA, PROOFS, browserResults, judge, select, unexpectedSkips, unitResults } from '../scripts/check-fluidity.js';
 
