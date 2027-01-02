@@ -10,7 +10,8 @@ test('[F36] @long a link at 0.9 times the film: the first stop comes where it wa
   const [video, sound] = map.tracks, mbit = (sum(video.bytes) + sum(sound.bytes)) * 8 / 1e6 / bench.movie.duration;
   const a = await bench.join('A', { link: { mbit: mbit * 0.9 } });
   await a.page.waitForFunction(() => window.player?.activated && window.player.state, null, { timeout: 60_000 });
-  await expect.poll(async () => { const { ahead, reserve } = await a.last(); return ahead + reserve; }, { timeout: 120_000 }).toBeGreaterThan(20);
+  // Enough for the stop to be minutes away: a segment of four seconds is then a small part of it.
+  await expect.poll(async () => { const { ahead, reserve } = await a.last(); return ahead + reserve; }, { timeout: 120_000 }).toBeGreaterThan(25);
   const before = await a.page.locator('#forecast').textContent();
   await a.command('play');
   const from = await playing([a], { seconds: 2 });

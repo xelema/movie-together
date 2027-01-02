@@ -38,6 +38,8 @@ const ENTRY_IDLE_MS = 120_000;
 // How often the rest of the film is played out in advance (see forecast.js), and how long a map
 // of it that did not come is left alone.
 const FORECAST_MS = 2000, MAP_RETRY_MS = 15_000;
+// How long ago this page was at the end of its film for a stop of the room to be its doing.
+const LEAN_MS = 2500;
 
 export class Clock {
   constructor() { this.samples = []; }
@@ -82,7 +84,7 @@ export class SyncPlayer {
     this.nextClock = null; this.bootId = null; this.clockBoot = null; this.protocol = 1; this.restarted = false; this.heldState = null;
     this.aim = null; this.asked = null; this.switchingUntil = 0;
     // What is expected of the film on this link, and whether this page stopped the room for want of film.
-    this.forecast = null; this.forecastAt = 0; this.short = false; this.gathering = false;
+    this.forecast = null; this.forecastAt = -Infinity; this.short = false; this.gathering = false; this.leanAt = -Infinity;
     this.retries = 0; this.listeners = []; this.observers = [];
     // Defaults until the room publishes its sync policy in welcome.
     this.sync = { minBuffer: 8, lowBuffer: 3, tickMs: 200, startDelay: 1000 };
@@ -443,7 +445,8 @@ export class SyncPlayer {
     this.state = message.state; this.lost = false;
     if (previousPhase !== message.state.phase) this.phaseAt = performance.now();
     // The room has just stopped, and this page has nothing left: it is for want of its film.
-    if (previousPhase === 'playing' && this.state.phase === 'buffering') { this.short = bufferEnd(this.video) - this.video.currentTime <= this.sync.lowBuffer + 1; this.forecastAt = 0; this.foresee(); }
+    // A whole segment can land between the room's decision and its message: what counts is before.
+    if (previousPhase === 'playing' && this.state.phase === 'buffering') { this.short = performance.now() - this.leanAt < LEAN_MS; this.forecastAt = -Infinity; this.foresee(); }
     else if (this.state.phase !== 'buffering' || this.lastEpoch !== this.state.epoch) this.short = this.gathering = false;
     // Vue serveur telle que reçue ; la télémétrie la déduplique elle-même.
     this.emit('state', { phase: message.state.phase, epoch: message.state.epoch,
@@ -988,6 +991,7 @@ export class SyncPlayer {
     if (force === false && !blockers.length) blockers = ['stalled'];
     // This viewer's audio track can outlast the film the room shares: the rest is not its concern.
     const bufferedUntil = Math.max(position, Math.min(this.state.duration ?? Infinity, bufferEnd(this.video) - this.offset));
+    if (this.state.phase === 'playing' && bufferedUntil - position <= this.sync.lowBuffer + 0.5) this.leanAt = now;
     const complete = ready && bufferedUntil >= Math.min(this.state.duration ?? Infinity, this.target() + this.sync.minBuffer);
     if (complete && this.sparing) { this.sparing = false; this.tuneBuffer(); }
     if (soon && (!complete || this.completeEpoch === this.state.epoch)) return;
