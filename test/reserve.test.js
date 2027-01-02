@@ -29,6 +29,8 @@ test('reserveBudget scales with device memory, stays small on a TV and is never 
   assert.equal(reserveBudget(undefined, false), 384 * MB);
   assert.equal(reserveBudget(undefined, true), 128 * MB);
   assert.equal(reserveBudget(8), 768 * MB);
+  assert.equal(reserveBudget(16), 1843 * MB);
+  assert.equal(reserveBudget(32), 1843 * MB);
   assert.equal(reserveBudget(8, true), 768 * MB);
   assert.equal(reserveBudget(4), 384 * MB);
   assert.equal(reserveBudget(2), 96 * MB);
@@ -50,14 +52,19 @@ test('the reserve fetches past what hls.js asked for, in time order across track
   assert.equal(reserve.seconds, 4);
 });
 
-test('a ready fragment is handed over once and frees a slot', async () => {
+test('a ready fragment is handed over as often as it is asked for, a copy each time', async () => {
   const { reserve, lists, pending, finish } = setup({ parallel: 1 });
+  const Loader = reserveLoader(StockLoader, reserve);
   reserve.take(lists.main[0]); reserve.refill();
   await finish('main0_1');
   await finish('main0_2');
-  const entry = reserve.take(lists.main[1]);
-  assert.equal(entry.data.byteLength, MB);
-  assert.equal(reserve.take(lists.main[1]), null);
+  const given = [];
+  for (let i = 0; i < 2; i++) new Loader().load({ frag: lists.main[1], url: 'main0_1' }, {}, { onSuccess: ({ data }) => given.push(data) });
+  await tick();
+  assert.deepEqual(given.map(data => data.byteLength), [MB, MB]);
+  // hls.js empties what it is given: neither the next one nor the reserve may see it.
+  assert.notEqual(given[0], given[1]);
+  assert.notEqual(given[0], reserve.entries.get('main0_1').data);
   assert.ok(pending.has('main0_3'));
 });
 
@@ -88,7 +95,76 @@ test('a seek inside the reserve is served without the network', async () => {
   reserve.take(lists.main[0]); reserve.refill();
   await finish('main0_1'); await finish('main0_2'); await finish('main0_3');
   assert.ok(reserve.take(lists.main[3]).data);
+  // What is behind stays for two minutes: the viewer may want to hear that line again.
+  assert.ok(reserve.take(lists.main[1]).data);
+  reserve.take(lists.main[3]); reserve.take(lists.main[40]);
   assert.equal(reserve.entries.has('main0_1'), false);
+});
+
+test('the window follows the picture, not what hls.js asked for last', async () => {
+  let position = 0;
+  const list = track('main', 0, 400), asked = [];
+  const reserve = new Reserve({ budget: 1000 * MB, parallel: 1, position: () => position, fragments: () => list, fetch: async url => { asked.push(url); return new ArrayBuffer(MB); } });
+  created.push(reserve);
+  const settle = async () => { for (let i = 0; i < 300; i++) await tick(); };
+  reserve.take(list[10]); reserve.refill(); await settle();
+  // Eight minutes ahead of the picture, whatever hls.js already has.
+  assert.equal(asked[asked.length - 1], 'main0_119');
+  position = 400; reserve.refill(); await settle();
+  assert.equal(asked[asked.length - 1], 'main0_219');
+  const held = [...reserve.entries.values()].map(({ frag }) => frag.start);
+  assert.equal(Math.min(...held), 280);
+  assert.ok(reserve.take(list[75]).data, 'a hundred seconds back');
+});
+
+test('a newcomer loads one segment past what it was asked for, however far the picture is behind', () => {
+  const list = track('main', 0, 100), asked = [];
+  const reserve = new Reserve({ budget: 1000 * MB, ahead: 5, parallel: 1, position: () => 0, fragments: () => list, fetch: url => { asked.push(url); return new Promise(() => {}); } });
+  created.push(reserve);
+  reserve.take(list[4]); reserve.refill();
+  assert.deepEqual(asked, ['main0_5']);
+});
+
+test('a full budget lets the past go first, then the farthest film, and keeps two segments', async () => {
+  let position = 0;
+  const list = track('main', 0, 100), sizes = { value: 10 * MB };
+  const reserve = new Reserve({ budget: 60 * MB, parallel: 2, position: () => position, segmentBytes: 10 * MB, fragments: () => list, fetch: async () => new ArrayBuffer(sizes.value) });
+  created.push(reserve);
+  const settle = async () => { for (let i = 0; i < 60; i++) await tick(); };
+  const held = () => [...reserve.entries.values()].map(({ frag }) => frag.sn).sort((a, b) => a - b);
+  reserve.take(list[0]); reserve.refill();
+  // What is on its way is counted: never more than the budget, not even for a moment.
+  assert.ok(reserve.bytes <= 60 * MB); await settle();
+  assert.deepEqual(held(), [1, 2, 3, 4, 5, 6]); assert.equal(reserve.bytes, 60 * MB);
+  position = 13; reserve.take(list[3]); await settle();
+  assert.deepEqual(held(), [3, 4, 5, 6, 7, 8]);
+  // Other things use the same memory now: the end of the window goes.
+  reserve.spent = () => 20 * MB; reserve.trim();
+  assert.deepEqual(held(), [3, 4, 5, 6]);
+  // Segments too big for the budget: two all the same.
+  const tv = new Reserve({ budget: 32 * MB, parallel: 1, segmentBytes: 35 * MB, fragments: () => list, fetch: async () => new ArrayBuffer(35 * MB) });
+  created.push(tv); tv.take(list[0]); tv.refill(); await settle();
+  assert.deepEqual([...tv.entries.values()].map(({ frag }) => frag.sn), [1, 2]);
+});
+
+test('what hls.js fetched itself is kept, and a picture it waits for clears the link', async () => {
+  const { reserve, lists, pending } = setup({ parallel: 2 });
+  const Loader = reserveLoader(StockLoader, reserve);
+  const first = new Loader(); let given;
+  first.load({ frag: lists.main[0], url: 'main0_0' }, {}, { onSuccess: ({ data }) => { given = data; } });
+  first.calls[0].callbacks.onSuccess({ data: new ArrayBuffer(MB) });
+  assert.equal(given.byteLength, MB);
+  assert.ok(reserve.take(lists.main[0]).data, 'kept');
+  assert.notEqual(reserve.entries.get('main0_0').data, given);
+  reserve.take(lists.audio[0]); reserve.refill();
+  assert.deepEqual([...pending.keys()], ['main0_1', 'main0_2']);
+  // A little sound does not throw half a picture segment away.
+  const sound = new Loader(); sound.load({ frag: lists.audio[0], url: 'audio0_0' }, {}, {});
+  assert.equal(pending.size, 2);
+  sound.destroy();
+  const far = new Loader(); far.load({ frag: lists.main[60], url: 'main0_60' }, {}, {});
+  await tick();
+  assert.equal(pending.size, 0);
 });
 
 test('the reserve stops at its byte budget and its time horizon', async () => {
@@ -179,7 +255,7 @@ test('the loader serves reserved fragments with their real download timing', asy
 });
 
 test('the loader falls back to the network when a pending fragment fails, and honours abort', async () => {
-  const { reserve, lists, pending } = setup({ parallel: 2 });
+  const { reserve, lists, pending, advance } = setup({ parallel: 2 });
   const Loader = reserveLoader(StockLoader, reserve);
   reserve.take(lists.main[0]); reserve.refill();
   const failing = new Loader();
@@ -187,6 +263,10 @@ test('the loader falls back to the network when a pending fragment fails, and ho
   pending.get('main0_1').reject(new Error('HTTP 500'));
   await tick();
   assert.equal(failing.calls.length, 1);
+  // It has the link to itself until it lands.
+  assert.equal(pending.has('main0_2'), false);
+  failing.calls[0].callbacks.onSuccess({ data: new ArrayBuffer(MB) });
+  advance(5000); reserve.refill();
   const aborted = new Loader();
   let onAbort = 0, onSuccess = 0;
   aborted.load({ frag: lists.main[2], url: 'main0_2', rangeStart: 0, rangeEnd: 0 }, {}, { onAbort: () => onAbort++, onSuccess: () => onSuccess++ });

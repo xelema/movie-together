@@ -15,7 +15,7 @@ test('a playlist gives its init segment and where each segment starts', () => {
 test('the other languages are kept around the picture, one file at a time, when the link is free', async t => {
   const asked = [];
   let position = 0, idle = false, clock = 0, fail = false;
-  const side = new SideTracks({ tracks: () => [LIST], position: () => position, idle: () => idle, now: () => clock,
+  const side = new SideTracks({ tracks: () => [LIST], position: () => position, ahead: 120, idle: () => idle, now: () => clock,
     fetch: async url => { asked.push(url.split('/').pop()); if (fail) throw new Error('down'); return bytes(url.endsWith('m3u8') ? playlist(200) : url); } });
   t.after(() => side.destroy());
   await side.tick(); assert.deepEqual(asked, []);

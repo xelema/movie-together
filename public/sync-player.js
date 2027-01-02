@@ -615,7 +615,7 @@ export class SyncPlayer {
     const timelineOffset = this.rendition.timelineOffset ?? 0;
     const start = this.entryAt = this.held ? this.entryPoint() : this.target();
     this.backend = createBackend(this.video, url,
-      { timelineOffset, bufferSeconds: this.bufferGoal, minBuffer: this.sync.minBuffer, sparing: this.sparing, bitrate: movie.bitrate,
+      { timelineOffset, bufferSeconds: this.bufferGoal, minBuffer: this.sync.minBuffer, sparing: this.sparing, bitrate: movie.bitrate, segmentBytes: movie.maxSegmentBytes,
         startPosition: start > 0 ? start + timelineOffset : -1 },
       { onTracksChanged: () => { this.applyTrackChoices(); this.tracks(); },
         onBuffered: () => { if (this.video.readyState >= 3) this.recovering = false; this.reportSoon(); },

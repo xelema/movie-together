@@ -1,11 +1,11 @@
-// The languages nobody listens to, kept next to the one that plays. Changing language needs the
+// The languages nobody listens to or reads, kept next to the one that plays. Changing language needs the
 // playlist of the new track, its init segment, then its first segment: three round trips, and
 // a silence on a distant link. A whole track weighs about one percent of the picture, so the
 // next minutes of each are downloaded ahead, one file at a time, once the film itself is safe.
 import { fetchBytes } from './reserve.js';
 
-// Film kept behind and ahead of the picture, in seconds.
-const BEHIND = 15, AHEAD = 120;
+// Film kept behind and ahead of the picture, in seconds: the window of the reserve.
+const BEHIND = 120, AHEAD = 480;
 const EVERY_MS = 500, RETRY_MS = 5000;
 const absolute = url => new URL(url, globalThis.location?.href).href;
 
@@ -23,8 +23,8 @@ export function parsePlaylist(text, base) {
 export class SideTracks {
   // `tracks` lists the playlists worth keeping, `position` is where the picture is in media
   // time, `idle` says whether the link has nothing better to do.
-  constructor({ tracks, position, idle, fetch = fetchBytes, now = () => performance.now() }) {
-    Object.assign(this, { tracks, position, idle, fetch, now });
+  constructor({ tracks, position, idle, ahead = AHEAD, fetch = fetchBytes, now = () => performance.now() }) {
+    Object.assign(this, { tracks, position, idle, ahead, fetch, now });
     this.files = new Map(); this.known = new Map();
     this.pausedUntil = 0; this.loading = null;
     this.timer = setInterval(() => this.tick(), EVERY_MS);
@@ -38,7 +38,7 @@ export class SideTracks {
       const list = this.known.get(url);
       if (!list) return [{ url }];
       return [...list.init ? [{ url: list.init }] : [], ...list.segments.filter(({ start, duration }) =>
-        start + duration > position - BEHIND && start < position + AHEAD)];
+        start + duration > position - BEHIND && start < position + this.ahead)];
     });
   }
 
