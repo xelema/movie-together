@@ -5,6 +5,7 @@
 //   plus une chronologie fusionnée client + serveur quand les deux existent)
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { createFreezeMeter } from '../src/sync/freezes.js';
 
 const arg = process.argv[2];
 if (!arg) { console.error('usage: node scripts/telemetry-report.js <fichier.ndjson|dossier>'); process.exit(2); }
@@ -135,6 +136,11 @@ function clientReport(file, events) {
   const reconnects = of(events, 'ws').filter(event => event.to === 0 || event.retries);
   const phases = of(events, 'phase').map(event => `${event.from}->${event.to}`);
   console.log(`stalls : ${stalls} · seeks : ${seeks.length} · reconnexions ws : ${reconnects.length} · phases : ${phases.join(', ') || 'stable'}`);
+  const stops = of(events, 'stall');
+  if (stops.length) console.log(`arrêts de l'image : ${stops.map(stall => `${ms(stall.ms)}${stall.open ? '+' : ''} avec ${fmt(stall.ahead)} s d'avance${stall.act ? ` (${stall.act} ${ms(stall.actMs)} avant)` : ''}`).slice(-8).join(' · ')}`);
+  const gaps = ticks.map(tick => tick.wsGapMax).filter(Number.isFinite), lags = ticks.map(tick => tick.lag).filter(Number.isFinite);
+  if (gaps.length) console.log(`silence de la websocket : pire ${ms(Math.max(...gaps))} · médian par 10 s ${ms(median(gaps))}`);
+  if (lags.length) console.log(`fil principal bloqué : ${lags.length} battements en retard · pire ${ms(Math.max(...lags))}`);
   if (seeks.length) console.log(`  seeks : ${seeks.slice(-6).map(event => `${fmt(event.from)}→${fmt(event.to)} (${fmt(event.delta)} s)`).join(' · ')}`);
 
   const hlsEvents = of(events, 'hls');
@@ -199,6 +205,21 @@ function clientReport(file, events) {
 
 // --------------------------------------------------------------------- serveur
 
+// Ce que les spectateurs ont subi, recalculé depuis les phases : un journal coupé net
+// n'a pas de ligne `summary`, et un journal ancien n'en a jamais eu.
+function freezeReport(events, phases, last) {
+  const meter = createFreezeMeter();
+  for (const phase of phases) meter.phase(phase);
+  const { played, freezes, frozen, causes, members, pauses } = meter.summary(last);
+  if (!played) return;
+  const names = new Map(of(events, 'identify').map(event => [event.member, event.to]));
+  const list = (table, name = key => key) => Object.entries(table).map(([key, { n, s }]) => `${name(key)}×${n} (${fmt(s)} s)`).join(' · ');
+  console.log(`gels subis : ${freezes}, ${fmt(frozen)} s, soit ${fmt(freezes / (played / 3600))} par heure de film (${fmt(played / 60)} min jouées)`);
+  if (freezes) console.log(`  par cause : ${list(causes)}`);
+  if (Object.keys(members).length) console.log(`  par membre : ${list(members, id => names.get(id) ?? String(id).slice(0, 8))}`);
+  if (Object.keys(pauses).length) console.log(`  pauses : ${list(pauses)}`);
+}
+
 function serverReport(file, events) {
   const first = events[0].at, last = events.at(-1).at;
   console.log(`\n===== ${path.basename(file)} =====`);
@@ -207,12 +228,13 @@ function serverReport(file, events) {
   console.log(`connexions : ${of(events, 'connect').length} · déconnexions ${of(events, 'disconnect').length} · refus ${of(events, 'refused').length} · garde-fous ${of(events, 'limit').length}`);
   for (const refused of of(events, 'refused')) console.log(`  refus ${refused.reason} depuis ${refused.ip} (${String(refused.ua ?? '').slice(0, 60)})`);
   for (const limit of of(events, 'limit')) console.log(`  garde-fou ${limit.reason}${limit.dropped ? ' (surplus ignoré)' : ''} — membre ${String(limit.member ?? '').slice(0, 8)}`);
-  for (const disconnect of of(events, 'disconnect')) console.log(`  départ ${String(disconnect.member ?? '').slice(0, 8)} après ${((disconnect.ms ?? 0) / 1000).toFixed(0)} s · ${disconnect.messages} messages, ${disconnect.frames} trames · ${disconnect.reason}`);
+  for (const disconnect of of(events, 'disconnect')) console.log(`  départ ${String(disconnect.member ?? '').slice(0, 8)} après ${((disconnect.ms ?? 0) / 1000).toFixed(0)} s · ${disconnect.messages} messages, ${disconnect.frames} trames · ${disconnect.reason}${disconnect.code ? ` (code ${disconnect.code})` : ''}`);
 
   const phases = of(events, 'phase');
   const causes = {};
   for (const phase of phases) causes[phase.cause] = (causes[phase.cause] ?? 0) + 1;
   console.log(`phases : ${phases.length} · causes ${Object.entries(causes).map(([cause, n]) => `${cause}×${n}`).join(' · ') || 'aucune'}`);
+  freezeReport(events, phases, last);
   for (const phase of phases.slice(-12)) {
     const culprit = phase.members?.[0];
     console.log(`  ${clockTime(phase.at)} ${phase.from ?? 'new'} → ${phase.to} cause=${phase.cause}${culprit ? ` (${String(culprit.id).slice(0, 8)} ${culprit.reason} ${fmt(culprit.buffered)}/${fmt(culprit.needed)} s)` : ''}`);

@@ -622,9 +622,26 @@ Wi-Fi 20 s au milieu. Le rapport de télémétrie doit annoncer zéro gel involo
 
 ## 10. Exécution autonome
 
-Cette section remplace la règle « une PR par lot » quand un seul thread fait tous les lots.
-Tout se passe en local : **ne rien pousser, n'ouvrir aucune PR, ne pas toucher à la
-production**. Le dépôt est public et une fusion déploie.
+Un seul thread fait tous les lots. Depuis le 2 janvier 2027, le propriétaire l'autorise à
+pousser des branches, ouvrir des PR, les fusionner et donc déployer. Cela remplace la
+consigne de départ, qui gardait tout en local.
+
+- Une PR par lot, dans l'ordre, avec le découpage prévu (1a seule, 4a puis 4b, 6a puis 6b,
+  7a puis 7b). Chaque PR laisse `main` utilisable seule.
+- La PR reste en brouillon pendant le travail : une PR prête construit une preview sur la
+  machine de production.
+- Fusion seulement si la CI de ce commit est verte, si les critères du lot et des lots
+  précédents passent, et si la relecture par un sous-agent neuf est traitée. Aucun contrôle
+  contourné, aucun push forcé sur `main`.
+- Une fusion déploie et coupe les séances. Avant de sortir une PR du brouillon et avant
+  chaque fusion, vérifier en lecture seule qu'aucun film n'est en cours. Après, vérifier le
+  workflow Deploy et `/healthz`. En cas d'échec, revenir à un état sain avant toute autre
+  fusion.
+- Sur le serveur, lecture seule. La configuration Caddy est partagée avec d'autres sites et
+  n'est pas déployée par le workflow : le changement est préparé dans le dépôt, le
+  propriétaire l'applique.
+- Le dépôt est public : aucun nom, journal de séance, adresse ou secret dans les commits et
+  les PR.
 
 ### Le score
 
@@ -705,7 +722,7 @@ d'avancement, sans le modifier en silence.
 - **Les mesures de gel tournent seules**, jamais pendant un autre test ou un encodage.
 - À la fin de chaque lot : une relecture par un sous-agent neuf, qui reçoit la fiche et le
   diff mais pas l'avis de l'auteur. Corriger ce qui est fondé, relancer les critères de ce
-  lot et des précédents, committer, puis poser la branche locale `fluidity/lot-N`.
+  lot et des précédents, committer sur la branche `fluidity/lot-N`, puis fusionner sa PR.
 - Tenir `docs/fluidity-status.md` : score, lot en cours, décisions, écarts avec la fiche,
   points bloqués. C'est ce fichier qui permet de reprendre après une interruption.
 - Garder 10 Go libres sur chaque disque. Supprimer les films de test et les worktrees que

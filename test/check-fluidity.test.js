@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { CRITERIA, browserResults, judge, unitResults } from '../scripts/check-fluidity.js';
+
+test('the score covers the criteria of the roadmap, no more and no less', async () => {
+  const roadmap = await readFile(new URL('../docs/fluidity-roadmap.md', import.meta.url), 'utf8');
+  const wanted = [...roadmap.matchAll(/^\| (F\d\d) \| (\w+) \|.*$/gm)].map(([line, id, lot]) => [id, lot === 'tous' ? null : Number(lot), line.includes('--full')]);
+  assert.equal(wanted.length, 41);
+  assert.deepEqual(CRITERIA.map(({ id, lot, long }) => [id, lot, long]), wanted);
+});
+
+test('absent, skipped, failed or flaky, a criterion does not count', () => {
+  const criterion = { id: 'F05', where: ['chromium', 'firefox'] };
+  const unit = unitResults('ok 1 - [F01] fine\n    not ok 2 - [F02] broken\nok 3 - [F10] later # SKIP reason\nok 4 - other');
+  assert.deepEqual(unit.map(({ id, ok }) => [id, ok]), [['F01', true], ['F02', false], ['F10', false]]);
+  assert.equal(judge({ id: 'F01', where: ['unit'] }, unit).ok, true);
+  assert.equal(judge({ id: 'F03', where: ['unit'] }, unit).ok, false);
+  const run = (projectName, status, result) => ({ projectName, status, results: [{ status: result }] });
+  const report = (...tests) => browserResults({ suites: [{ suites: [{ specs: [{ title: '[F05] @both no request', tests }] }] }] });
+  assert.equal(judge(criterion, report(run('chromium', 'expected', 'passed'), run('firefox', 'expected', 'passed'))).ok, true);
+  assert.deepEqual(judge(criterion, report(run('chromium', 'expected', 'passed'))).missing, ['firefox']);
+  for (const [status, result] of [['flaky', 'passed'], ['skipped', 'skipped'], ['unexpected', 'failed']]) {
+    assert.equal(judge(criterion, report(run('chromium', 'expected', 'passed'), run('firefox', status, result))).ok, false, status);
+  }
+});

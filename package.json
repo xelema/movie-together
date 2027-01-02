@@ -9,6 +9,7 @@
     "dev": "node --env-file-if-exists=.env --watch src/server.js",
     "test": "node --env-file-if-exists=.env --test test/*.test.js",
     "test:e2e": "node --env-file-if-exists=.env node_modules/@playwright/test/cli.js test",
+    "check:fluidity": "node scripts/check-fluidity.js",
     "test:colors": "node --env-file-if-exists=.env scripts/check-colors.js",
     "compare:mpv": "node --env-file-if-exists=.env scripts/mpv-compare.js",
     "measure:pgs": "node scripts/measure-pgs-ocr.js",

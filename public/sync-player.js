@@ -287,6 +287,7 @@ export class SyncPlayer {
       if (this.disposed || this.ws !== ws) return;
       const message = JSON.parse(event.data);
       this.lastMessage = performance.now();
+      this.emit('message');
       if (message.type === 'pong') this.clock.sample(message.sentAt, performance.now(), message.serverNow);
       if (message.type === 'voice') this.onVoice?.(message);
       if (message.type === 'webcam') this.onWebcam?.(message);
