@@ -61,7 +61,7 @@ Changer ce chemin ne déplace pas automatiquement une bibliothèque existante.
 
 Pour une mise à jour, envoyer la nouvelle archive, l'extraire dans le même dossier
 puis exécuter `sudo bash deploy/start.sh`. Les films et le mot de passe sont conservés ;
-le redémarrage ferme les séances en cours. L'archive ne contient ni `.env` ni films.
+les séances en cours continuent si l'arrêt dure moins de 30 s. L'archive ne contient ni `.env` ni films.
 
 Si BBR a été activé suivant le [guide réseau](deployment.md#bbr-optionnel-sur-le-vps),
 utiliser `sudo BBR=1 bash deploy/start.sh` pour chaque lancement/mise à jour.

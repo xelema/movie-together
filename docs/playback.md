@@ -535,8 +535,8 @@ le relancer. Le son et les pistes restent libres. En pause ou en attente, rien n
 
 - Une websocket muette depuis 4 s est remplacée, sans attendre une fermeture qui peut ne jamais
   venir. Une seule ouverture à la fois, abandonnée après 5 s.
-- L'horloge de la nouvelle connexion se remplit à part, et remplace l'ancienne après trois mesures,
-  ou tout de suite si le serveur a redémarré (`bootId`).
+- L'horloge de la nouvelle connexion se remplit à part, et remplace l'ancienne après trois mesures.
+  Si le serveur a redémarré (`bootId`), ce que dit la salle attend cette horloge.
 - **Rattraper seul.** Un lecteur en retard, ou resté en pause pendant que la salle joue, se
   déplace dans ce qu'il a chargé. Si la salle est ailleurs, il vise devant elle et l'attend, et
   chaque nouvelle visée va deux fois plus loin que la précédente.
@@ -560,6 +560,29 @@ pendant le silence. Une seconde avant la fin de cette couverture, elle s'arrête
 (`switching`), et la salle n'y voit pas un manque de film pendant 5 s.
 
 Une page chargée avant ce changement garde les anciennes règles, dans la même salle.
+
+## Un redémarrage du serveur ne se voit pas
+
+Le serveur écrit dans `data/state.json` les séances ouvertes, leurs participants, la position du
+film et les sessions (`src/state.js`) : à chaque changement, toutes les 5 s pendant une lecture,
+et une dernière fois avant de fermer les connexions.
+
+Au démarrage suivant, une salle qui jouait il y a moins de 30 s est restaurée **en lecture**, là où
+le film en serait. Ses participants sont absents pour l'instant, mais couverts par ce qu'ils
+avaient annoncé : ils jouent sur leur lancée, reviennent à leur place avec la même époque, et rien
+ne s'arrête. La page garde son ancienne horloge et son ancien état jusqu'à trois mesures de la
+nouvelle, puis passe de l'une à l'autre d'un coup.
+
+Après un arrêt plus long, ou si la salle attendait, elle attend ses participants à la position
+sauvegardée, 15 s au plus, puis repart avec ceux qui sont là.
+
+- Le fichier ne contient jamais un jeton, seulement son empreinte SHA-256, et n'est lisible que par
+  le serveur (0600). Une session d'administration y est liée au mot de passe qui l'a ouverte : en
+  changer les révoque toutes, comme avant.
+- À l'arrêt, les téléchargements en cours ont 1,5 s. Un segment de 35 Mo sur un lien lent
+  retenait sinon l'arrêt jusqu'à sa fin.
+- `rooms.json`, l'ancien fichier des séances instrumentées, reste à jour : une version plus ancienne
+  remise en service ne lit que lui. Il n'est lu ici que si `state.json` manque.
 
 ## Sur une TV
 

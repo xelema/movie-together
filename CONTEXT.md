@@ -66,8 +66,8 @@ vocabulaire partage.
 - **En rattrapage** (catching) : un participant que la seance n'attend pas et qui la rejoint par
   ses propres moyens. Il compte a nouveau apres deux secondes en phase.
 - **Seance instrumentee** (probe) : une seance creee avec le drapeau `probe`.
-  Elle n'expire pas et survit aux redemarrages du serveur tant que son film
-  reste pret. Elle sert a verifier le fonctionnement sur un appareil reel. Le
+  Elle n'expire pas. Comme toute seance, elle survit aux redemarrages du serveur tant que
+  son film reste pret. Elle sert a verifier le fonctionnement sur un appareil reel. Le
   drapeau ne conditionne plus la telemetrie : toutes les seances sont
   journalisees.
 - **Telemetrie** : flux d'evenements de diagnostic envoye par le client vers le

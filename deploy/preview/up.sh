@@ -136,6 +136,14 @@ mv -f "$tmp_env" "$STATE/preview.env"
 chmod 600 "$STATE/preview.env"
 
 log "preview $PR : $IMAGE"
+# Les seances et les sessions d'une preview ne survivent pas a son redeploiement. Le serveur ecrit
+# ce fichier en s'arretant : il part donc d'abord.
+docker compose \
+  --project-name "pr-$PR" \
+  --env-file "$STATE/preview.env" \
+  --file "$STATE_ROOT/compose.preview.yaml" \
+  down --remove-orphans
+rm -f -- "${DATA:?}/state.json" "${DATA:?}/rooms.json"
 docker compose \
   --project-name "pr-$PR" \
   --env-file "$STATE/preview.env" \

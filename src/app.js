@@ -18,6 +18,7 @@ import { findOffsetInWorker } from './subtitle-sync.js';
 import { createRoomHub } from './sync/hub.js';
 import { createJournal } from './telemetry.js';
 import { createJobs } from './jobs.js';
+import { createState, fingerprint, oldProbeRooms, readState } from './state.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const ID = /^[a-f0-9-]{36}$/;
@@ -64,13 +65,18 @@ const ACCOUNT_LANGUAGES = { 'fr-ko': ['fr', 'ko'], 'fr-vi': ['fr', 'vi'] };
 // protocole (docs/telemetry.md).
 const scryptAsync = promisify(scrypt);
 const MAX_SESSIONS = 2000;
+// How long the answers under way have to finish when the server stops.
+const DRAIN_MS = 1500;
 const LOOP_RESOLUTION_MS = 20, LOOP_EVERY_MS = 60_000;
 const TELEMETRY_WINDOW_MS = 60_000, TELEMETRY_REQUESTS = 60, TELEMETRY_BYTES = 8 * 1024 ** 2;
 export function createApplication({ dataDir = path.join(ROOT, 'data'), store = createStore(dataDir), password, passwords,
   origin = 'http://localhost:3000', secure = false, trustProxy = false, env = process.env,
   voiceService = null, voiceTiming, maxSessions = MAX_SESSIONS } = {}) {
   const accounts = passwords ?? { 'fr-ko': password };
-  const salt = randomBytes(32), hashes = {};
+  // The last run's sessions and séances. Its salt as well: what a session keeps of the password
+  // it was opened with can only be compared under the same one.
+  const saved = readState(store.root), oldRooms = saved ? [] : oldProbeRooms(store.root);
+  const salt = /^[a-f0-9]{64}$/.test(saved?.salt ?? '') ? Buffer.from(saved.salt, 'hex') : randomBytes(32), hashes = {};
   for (const role of Object.keys(ACCOUNT_LANGUAGES)) {
     const secret = accounts[role];
     if (secret === undefined) continue;
@@ -78,6 +84,8 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     hashes[role] = scryptSync(secret, salt, 64);
   }
   if (!Object.keys(hashes).length) throw new Error('ADMIN_PASSWORD doit contenir au moins 16 caractères.');
+  // An administrator's session only outlives a restart under the password it was opened with.
+  const stamp = role => hashes[role] && fingerprint(hashes[role]);
   if (secure && !origin.startsWith('https://')) throw new Error('APP_ORIGIN doit utiliser HTTPS en production.');
   const app = express();
   const server = createServer(app);
@@ -89,13 +97,20 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     mediaSrc: ["'self'", 'blob:', 'mediastream:'], workerSrc: ["'self'", 'blob:'],
     connectSrc: ["'self'", 'stun:'], upgradeInsecureRequests: secure ? [] : null,
   } }, strictTransportSecurity: secure ? undefined : false }));
+  // Once the last state is written, nothing more may change: the next run would not know of it.
+  let closing = false;
+  app.use((req, res, next) => closing && !['GET', 'HEAD'].includes(req.method) ? res.status(503).set('Retry-After', '5').json({ error: 'Le serveur redémarre, réessayez dans un instant.' }) : next());
   const sessionFor = request => {
     const token = request.headers.cookie?.split(';').map(value => value.trim()).find(value => value.startsWith('sid='))?.slice(4);
-    const session = sessions.get(token);
+    if (!token) return null;
+    const key = fingerprint(token), session = sessions.get(key);
     if (!session) return null;
-    if (session.expires <= Date.now()) { sessions.delete(token); return null; }
+    if (session.expires <= Date.now()) { endSession(key); return null; }
     return session;
   };
+  // Sessions are kept by the fingerprint of their cookie, in memory like on disk.
+  let state = null;
+  const endSession = key => { if (sessions.delete(key)) state?.touch(); };
   const isAllowedOrigin = (headerOrigin, request) => {
     if (headerOrigin === origin) return true;
     if (!secure && headerOrigin) {
@@ -158,28 +173,33 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     hub.tune({ minBuffer: settings.get('minBuffer'), lowBuffer: settings.get('lowBuffer') });
   };
   const hub = createRoomHub({ origin, settings, sessionFor,
-    sessionActive: session => !!session && session.expires > Date.now() && sessions.get(session.token) === session,
+    sessionActive: session => !!session && session.expires > Date.now() && sessions.get(session.key) === session,
     canAccess: (session, room) => access({ session }, room),
     movieFor: id => publicMovie(getMovie(id)),
-    moviePlayable: id => jobs.playable(store.movies.get(id)), voiceService, voiceTiming, journal });
-  // Probe sessions are kept in rooms.json so they survive restarts; they are
-  // recreated as long as their film is still playable.
-  const persistRoom = room => {
-    store.saveRooms([...store.rooms().filter(saved => saved.code !== room.code),
-      { code: room.code, movieId: room.movieId, probe: true, languages: [...room.languages], ...(room.voice ? { voice: true } : {}), ...(room.webcam ? { webcam: true } : {}) }]);
-  };
-  const forgetRoom = room => {
-    if (room?.probe) store.saveRooms(store.rooms().filter(saved => saved.code !== room.code));
-  };
-  for (const saved of store.rooms()) {
-    const movie = store.movies.get(saved?.movieId);
-    try {
-      if (saved?.probe && movie && jobs.playable(movie)) hub.create({ movieId: movie.id, duration: movie.duration, code: saved.code, probe: true, voice: saved.voice === true, webcam: saved.webcam === true, languages: saved.languages });
-    } catch { }
+    moviePlayable: id => jobs.playable(store.movies.get(id)), voiceService, voiceTiming, journal, onChange: now => now ? state?.write() : state?.touch() });
+  for (const { key, stamp: opened, rooms, ...session } of saved?.sessions ?? []) {
+    if (!(session.expires > Date.now()) || (session.admin && opened !== stamp(session.adminRole))) continue;
+    sessions.set(key, { ...session, key, rooms: new Set(rooms) });
   }
+  // A séance comes back as long as its film is still playable.
+  for (const room of saved?.rooms ?? []) {
+    if (!(room.expires > Date.now()) || !jobs.playable(store.movies.get(room.movieId))) continue;
+    try { hub.restore(room, { savedAt: saved.savedAt, sessionOf: key => sessions.get(key) }); }
+    catch (error) { console.warn(`[state] séance ${String(room.id).slice(0, 8)} non restaurée : ${error.message}`); }
+  }
+  for (const { movieId, code, voice, webcam, languages } of oldRooms) {
+    const movie = store.movies.get(movieId);
+    try { if (jobs.playable(movie)) hub.create({ movieId, duration: movie.duration, code, probe: true, voice: voice === true, webcam: webcam === true, languages }); } catch { }
+  }
+  // Written from here on only: a restoration cut short must find the whole file again.
+  state = createState(store.root, { probes: () => hub.save(() => null).filter(room => room.probe).map(({ code, movieId, voice, webcam, languages }) => ({ code, movieId, probe: true, voice, webcam, languages })), playing: () => hub.activity().playing > 0, collect: () => ({ salt: salt.toString('hex'),
+    sessions: [...sessions].filter(([, session]) => session.expires > Date.now()).map(([key, { admin, adminRole, adminLanguages, rooms, expires }]) =>
+      ({ key, admin, adminRole, adminLanguages, rooms: [...rooms], expires, ...(admin ? { stamp: stamp(adminRole) } : {}) })),
+    rooms: hub.save(session => session.key) }) });
+  state.write();
   const pruneSessions = () => {
     const now = Date.now();
-    for (const [token, existing] of sessions) if (existing.expires <= now) sessions.delete(token);
+    for (const [key, existing] of sessions) if (existing.expires <= now) endSession(key);
   };
   const cookie = (res, session) => {
     if (sessions.size >= maxSessions) {
@@ -191,12 +211,13 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
         }
         if (victim === null) victim = sessions.keys().next().value;
         if (victim === undefined) break;
-        sessions.delete(victim);
+        endSession(victim);
       }
     }
     const token = randomBytes(32).toString('hex');
-    session.token = token;
-    sessions.set(token, session);
+    session.key = fingerprint(token);
+    sessions.set(session.key, session);
+    state.write();
     res.cookie('sid', token, { httpOnly: true, sameSite: 'strict', secure, maxAge: ttlMs(), path: '/' });
   };
   const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: () => settings.get('loginLimit'), standardHeaders: 'draft-8', legacyHeaders: false });
@@ -221,12 +242,12 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
       }
     }
     if (!role) throw fail(401, 'Mot de passe incorrect.');
-    if (req.session?.token) sessions.delete(req.session.token);
+    if (req.session?.key) endSession(req.session.key);
     cookie(res, { admin: true, adminRole: role, adminLanguages: ACCOUNT_LANGUAGES[role], rooms: new Set(), expires: Date.now() + ttlMs() });
     res.json({ ok: true });
   });
   app.post('/api/logout', (req, res) => {
-    if (req.session?.token) sessions.delete(req.session.token);
+    if (req.session?.key) endSession(req.session.key);
     res.clearCookie('sid', { path: '/', httpOnly: true, sameSite: 'strict', secure }); res.json({ ok: true });
   });
   app.get('/api/movies', authenticated, (req, res) => res.json([...store.movies.values()]
@@ -239,7 +260,6 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     const movie = getMovie(req.body.movieId);
     if (!jobs.playable(movie)) throw fail(409, 'Film non préparé.');
     const room = hub.create({ movieId: movie.id, duration: movie.duration, code: req.body.code, probe: req.body.probe === true, voice: req.body.voice === true, webcam: req.body.webcam === true, languages: req.session?.adminLanguages ?? ['fr', 'ko'] });
-    if (room.probe) persistRoom(room);
     res.status(201).json({ id: room.id, code: room.code, link: `${origin}/#invite=${room.code}` });
   });
   app.get('/api/rooms', admin, (req, res) => {
@@ -266,7 +286,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     }
     const session = req.session ?? { admin: false, rooms: new Set(), expires: Date.now() + ttlMs() };
     session.rooms.add(room.id);
-    if (!req.session) cookie(res, session);
+    if (!req.session) cookie(res, session); else state.write();
     res.json({ id: room.id });
   });
   app.get('/api/rooms/:id', authenticated, (req, res) => {
@@ -279,7 +299,6 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
   app.delete('/api/rooms/:id', admin, (req, res) => {
     const room = hub.get(req.params.id);
     if (!adminInScope(req.session, room)) throw fail(404, 'Room introuvable.');
-    forgetRoom(room);
     hub.remove(req.params.id);
     telemetryFiles.delete(room.id);
     res.json({ ok: true });
@@ -289,7 +308,7 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     if (!adminInScope(req.session, room)) throw fail(404, 'Room introuvable.');
     const movie = getMovie(req.body.movieId);
     if (!jobs.playable(movie)) throw fail(409, 'Film non préparé.');
-    hub.setMovie(room, movie); if (room.probe) persistRoom(room); res.json({ ok: true });
+    hub.setMovie(room, movie); state.touch(); res.json({ ok: true });
   });
   // Télémétrie : chaque participant envoie ses événements, journalisés en
   // NDJSON sous data/telemetry/<code>-<membre>.ndjson pour analyse a posteriori.
@@ -791,10 +810,15 @@ export function createApplication({ dataDir = path.join(ROOT, 'data'), store = c
     pruneSessions();
     for (const roomId of telemetryFiles.keys()) if (!hub.get(roomId)) telemetryFiles.delete(roomId);
   }, 10_000);
+  // The order matters: what the closing sockets do to the rooms must not be written, and a
+  // viewer in the middle of a 35 MB segment must not hold the restart until its end.
   const close = async () => {
+    closing = true; state.seal();
     clearInterval(cleaner); clearInterval(pruner); clearInterval(loopTimer); loop.disable();
     await hub.close();
+    const drop = setTimeout(() => server.closeAllConnections(), DRAIN_MS);
     await new Promise(resolve => server.close(resolve));
+    clearTimeout(drop);
     await journal.close();
   };
   return { app, server, store, hub, journal, close };

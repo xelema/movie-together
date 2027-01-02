@@ -14,6 +14,8 @@ const VOICE_FRAME = 960, VOICE_TEXT_MAX = 2000, VOICE_FRAME_RATE = 100;
 const PAUSE_COUNTS_MS = 30 * 60_000;
 // A command older than this on arrival is no longer what anybody wants.
 const COMMAND_MAX_MS = 5000;
+// How long a page has to answer the goodbye of a server that stops.
+const CLOSE_MS = 500;
 const GATE_WINDOW = 8, GATE_MIN_SPEECH = 2;
 const HANGUL = /\p{Script=Hangul}/u;
 const HANGUL_ALL = /\p{Script=Hangul}/gu;
@@ -67,7 +69,7 @@ const VOICE_MESSAGES = {
 // liveness sweep. app.js keeps HTTP and auth; it reaches séances only through
 // this interface. Sessions and media stay outside: sessionFor/sessionActive,
 // canAccess, movieFor and moviePlayable are injected at the seam.
-export function createRoomHub({ origin, settings = createSettings(), sessionFor, sessionActive, canAccess, movieFor, moviePlayable, voiceService = null, voiceTiming = {}, journal = null, env = process.env } = {}) {
+export function createRoomHub({ origin, settings = createSettings(), sessionFor, sessionActive, canAccess, movieFor, moviePlayable, voiceService = null, voiceTiming = {}, journal = null, env = process.env, onChange = () => {} } = {}) {
   // Thresholds live here for new rooms and tune(), other settings are read per operation.
   const thresholds = { minBuffer: settings.get('minBuffer'), lowBuffer: settings.get('lowBuffer') };
   const cadence = { tickMs: settings.get('tickMs'), sweepMs: settings.get('sweepMs') };
@@ -137,6 +139,8 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       if (snapshot.phase === 'playing') room.played = true;
       room.loggedPhase = snapshot.phase; room.loggedEpoch = snapshot.epoch;
     }
+    // A seek in a room that stands still is a move too.
+    if (room.savedEpoch !== snapshot.epoch || room.savedPhase !== snapshot.phase) { room.savedEpoch = snapshot.epoch; room.savedPhase = snapshot.phase; onChange(); }
     for (const member of members) {
       const signature = member.waiting
         ? `waiting ${member.reason}${member.blockers?.length ? ` (${member.blockers.join(', ')})` : ''}${member.failure ? ` [${member.failure}]` : ''}`
@@ -446,15 +450,16 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       speaker: utterance.speaker, text: translation });
   };
 
-  const create = ({ movieId, duration, code, probe, voice, webcam, languages = ['fr', 'ko'] }) => {
-    if (rooms.size >= settings.get('maxRooms')) throw fail(409, 'Fermer une room avant d’en créer une autre.');
+  // `saved`: a room of the last run, which keeps its identity and its deadline.
+  const create = ({ movieId, duration, code, probe, voice, webcam, languages = ['fr', 'ko'] }, saved = null) => {
+    if (!saved && rooms.size >= settings.get('maxRooms')) throw fail(409, 'Fermer une room avant d’en créer une autre.');
     if (code !== undefined && (typeof code !== 'string' || !/^[a-z0-9-]{4,32}$/i.test(code.trim()))) throw fail(400, 'Code : 4 à 32 lettres, chiffres ou tirets.');
     code = code?.trim().toLowerCase() || randomBytes(8).toString('hex');
     if ([...rooms.values()].some(room => room.code === code && room.expires > Date.now())) throw fail(409, 'Ce code est déjà utilisé.');
     // Séance instrumentée : dix ans au lieu de douze heures, télémétrie activée.
     // Journaux voix : identifiant pseudonymisé (#39), jamais le code ni un nom.
-    const id = randomUUID();
-    const room = { id, tag: id.slice(0, 8), code, expires: Date.now() + (probe ? 10 * 365 * 86400_000 : settings.get('ttlHours') * 3600_000), movieId,
+    const id = saved?.id ?? randomUUID();
+    const room = { id, tag: id.slice(0, 8), code, expires: saved?.expires ?? Date.now() + (probe ? 10 * 365 * 86400_000 : settings.get('ttlHours') * 3600_000), movieId,
       engine: new Room({ ...thresholds, reportTimeout: settings.get('reportTimeout') * 1000,
         startDelay: settings.get('startDelay') * 1000, outageMax: settings.get('outageMax') * 1000 }), clients: new Set(),
       // Who is in the room, by member: name, session, seat, and the socket they are on now.
@@ -481,10 +486,33 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     // Visio face-à-face : capacité figée à la création, pensée pour les séances
     // à deux ; le serveur ne garde aucun état au-delà du relais.
     if (webcam) room.webcam = Object.freeze(iceServers ? { enabled: true, iceServers } : { enabled: true });
-    room.engine.load(duration); rooms.set(room.id, room);
+    if (!saved) room.engine.load(duration);
+    rooms.set(room.id, room);
     record(room, { type: 'create', probe: room.probe, movie: movieId, voice: !!voice, webcam: !!webcam,
       languages: [...room.languages], minBuffer: room.engine.minBuffer, lowBuffer: room.engine.lowBuffer,
       ttl: room.expires - Date.now() });
+    onChange(true);
+    return room;
+  };
+
+  // The rooms as another run will find them, and back. `sessionKey` and `sessionOf` translate a
+  // session to what may be written of it.
+  const save = sessionKey => [...rooms.values()].map(room => ({ id: room.id, code: room.code, movieId: room.movieId, probe: room.probe,
+    voice: !!room.voice, webcam: !!room.webcam, languages: [...room.languages], expires: room.expires, engine: room.engine.save(),
+    people: [...room.people.values()].filter(person => person.seat).map(person => ({ id: person.id, seat: person.seat, name: person.name, camera: person.camera, session: sessionKey(person.session) })) }));
+  const restore = (saved, { savedAt, sessionOf }) => {
+    const downtime = Math.max(0, Date.now() - savedAt);
+    const room = create({ ...saved, duration: saved.engine.duration }, saved);
+    const people = saved.people.map(person => ({ ...person, session: sessionOf(person.session) })).filter(person => person.session);
+    room.engine.restore({ ...saved.engine, members: saved.engine.members.filter(member => people.some(person => person.id === member.id)) }, { downtime });
+    for (const { id, seat, name, camera, session } of people) {
+      if (!room.engine.members.has(id)) continue;
+      const person = { id, session, seat, name, camera, ws: null, absentAt: Date.now(), expiry: null };
+      room.people.set(id, person); room.seenMembers.add(id); room.memberSessions.set(id, session);
+      keepSeat(room, person, room.outageMax);
+    }
+    record(room, { type: 'restore', downtime, phase: room.engine.phase, pos: room.engine.position, members: room.people.size });
+    broadcast(room);
     return room;
   };
 
@@ -534,6 +562,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
   // seat and not to a socket: a connection lost for any reason but a goodbye leaves the seat
   // kept for `outageMax`, and the same seat coming back is the same member, without a freeze.
   const forget = (room, person, outcome) => {
+    onChange();
     clearTimeout(person.expiry);
     room.people.delete(person.id);
     if (room.engine.members.has(person.id)) room.engine.leave(person.id, outcome);
@@ -561,12 +590,15 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     Object.assign(person, { ws: null, absentAt: Date.now() });
     if (room.engine.members.has(person.id)) room.engine.absent(person.id, { aside: elsewhere(room, person) });
     record(room, { type: 'seat', kind: 'kept', member: person.id, ms: kept });
+    keepSeat(room, person, kept);
+    if (rooms.has(room.id)) broadcast(room);
+  };
+  const keepSeat = (room, person, ms) => {
     person.expiry = setTimeout(() => {
       record(room, { type: 'seat', kind: 'expired', member: person.id });
       depart(room, person);
-    }, kept);
+    }, ms);
     person.expiry.unref?.();
-    if (rooms.has(room.id)) broadcast(room);
   };
   // The old socket may still be open on this side: from now on nothing it says or does counts.
   const sitDown = (room, person, ws, at) => {
@@ -637,8 +669,8 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
           from = room.engine.members.get(other.id)?.lastPosition ?? null;
           forget(room, other, { superseded: true });
         }
-        room.people.set(id, person);
-        room.engine.join(id, { v2, from });
+        room.people.set(id, person); onChange();
+        room.engine.join(id, { v2, from, at: v2 && at ? Number(at) : null });
       }
       room.clients.add(ws); room.seenMembers.add(id);
       room.memberSessions.set(id, session);
@@ -714,7 +746,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
             const name = cleanText(message.name).trim();
             if (!name) throw new Error('Pseudo requis.');
             const from = ws.displayName;
-            ws.displayName = person.name = name; broadcast(room);
+            ws.displayName = person.name = name; onChange(); broadcast(room);
             record(room, { type: 'identify', member: id, from, to: name });
             return;
           }
@@ -815,7 +847,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         summarize(room, 'expire'); record(room, { type: 'expire' });
         if (room.utterance) releaseUtterance(room, room.utterance, 'closed');
         for (const ws of room.clients) { ws.killed = 'room'; ws.close(1000, 'Room expirée'); }
-        empty(room); rooms.delete(room.id); continue;
+        empty(room); rooms.delete(room.id); onChange(); continue;
       }
       // A session that ended while its viewer was cut off has nobody left to wait for.
       for (const person of [...room.people.values()]) if (!person.ws && !sessionActive(person.session)) depart(room, person);
@@ -831,6 +863,8 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
 
   return {
     create,
+    save,
+    restore,
     attach,
     tune,
     get: id => rooms.get(id),
@@ -854,7 +888,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         summarize(room, 'remove'); record(room, { type: 'remove' });
         if (room.utterance) releaseUtterance(room, room.utterance, 'closed');
         for (const client of room.clients) { client.killed = 'room'; client.close(1000, 'Room fermée'); }
-        empty(room); rooms.delete(id);
+        empty(room); rooms.delete(id); onChange(true);
       }
     },
     // A member id stays valid for telemetry even after its socket is gone.
@@ -881,8 +915,11 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       for (const room of rooms.values()) { summarize(room, 'stop'); empty(room); }
       // Une prise encore en vol est un état terminal : l'audio est effacé.
       for (const room of rooms.values()) if (room.utterance) releaseUtterance(room, room.utterance, 'closed');
-      for (const ws of wss.clients) ws.terminate();
+      // 1012, service restart: these pages come back to a room that waits for them.
+      for (const ws of wss.clients) ws.close(1012, 'Redémarrage');
+      const cut = setTimeout(() => { for (const ws of wss.clients) ws.terminate(); }, CLOSE_MS);
       await new Promise(resolve => wss.close(resolve));
+      clearTimeout(cut);
     },
   };
 }

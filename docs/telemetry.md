@@ -9,7 +9,7 @@ l'est jamais. Il fait autorité : le client (`public/telemetry.js`), le serveur
 
 - La télémétrie est active dans **toutes les séances**, pas seulement les
   séances instrumentées (`probe`). Le drapeau `probe` ne change plus que la
-  durée de vie de la séance (dix ans, survivante au redémarrage).
+  durée de vie de la séance (dix ans). Toutes survivent à un redémarrage.
 - Chaque ligne est un objet JSON, un par ligne (NDJSON), rangé sous
   `data/telemetry/` (volume Docker `movie-data` en production).
 - La télémétrie est **lectrice seule** : elle ne change jamais la lecture, la
@@ -308,6 +308,7 @@ Une ligne par transition, jamais par battement (`tickMs` = 200 ms) :
 - `create`, `remove`, `expire` — cycle de vie de la séance : `{probe, movie,
   voice, webcam, languages, minBuffer, lowBuffer, ttl}`.
 - `movie`, `tune` — film chargé, seuils retunés.
+- `restore` — séance retrouvée après un redémarrage : `{downtime, phase, pos, members}`.
 - `connect` — `{name, admin, ua, ip, sockets, sessions, members}`.
 - `refused` — refus de connexion nommé : `{reason, path, origin, ua, ip}` où
   `reason` vaut `origin`, `session`, `access`, `expired`, `seat`, `sockets`,
