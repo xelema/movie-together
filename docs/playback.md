@@ -489,14 +489,16 @@ Une panne réseau ne doit ni arrêter ni finir un film que le tampon couvre enco
 - Une erreur de décodage garde sa reprise unique, rendue après une minute saine.
 - Le message « Reconnexion au film » n'apparaît que si l'avance passe sous `minBuffer`, au bord
   de l'image tant qu'elle avance. Dix échecs sur un même fichier pendant que les autres
-  arrivent donnent un message plus précis.
+  arrivent, ou que le serveur répond par une erreur, donnent un message plus précis.
 
 **Pistes.** L'application est seule à choisir les sous-titres. hls.js relit le mode des pistes et
 prenait la première piste `hidden` pour un choix du spectateur : il la téléchargeait pour rien.
 `onTextTracksChanged` est neutralisé, et chaque piste passe en `hidden` avant la lecture. Firefox
 arrête l'image un instant quand une piste quitte `disabled` pendant le film, ce qui gelait la salle
-au premier choix. Un changement de langue passe par `nextAudioTrack`, qui ne vide l'ancien son
-qu'à l'arrivée du nouveau.
+au premier choix. Un changement de langue passe par `nextAudioTrack` : le segment en cours reste
+audible et seule la suite est vidée, ce qui laisse à la nouvelle langue le temps d'arriver.
+L'avance sonore retombe donc à quelques secondes, et un changement pendant une coupure peut
+manquer de son.
 
 Ces points s'appuient sur des parties privées de hls.js. `test/hls-internals.test.js` les vérifie
 sur le fichier livré, et la version est dans l'URL de la page.

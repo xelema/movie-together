@@ -37,8 +37,8 @@ export const fetchBytes = (url, signal) => new Promise((resolve, reject) => {
 });
 
 export class Reserve {
-  constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, parallel = PARALLEL, now = () => performance.now() }) {
-    Object.assign(this, { fragments, fetch, budget, ahead, parallel, now });
+  constructor({ fragments, fetch = fetchBytes, budget, ahead = AHEAD_SECONDS, parallel = PARALLEL, now = () => performance.now(), onArrival }) {
+    Object.assign(this, { fragments, fetch, budget, ahead, parallel, now, onArrival });
     this.entries = new Map();
     this.anchors = {};
     this.urgent = 0;
@@ -129,6 +129,7 @@ export class Reserve {
     entry.promise = this.fetch(url, controller.signal).then(data => {
       Object.assign(entry, { data, bytes: data.byteLength, abort: null });
       entry.timing.first = entry.timing.end = this.now();
+      this.onArrival?.();
       return entry;
     });
     entry.promise.catch(error => {

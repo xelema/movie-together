@@ -49,8 +49,8 @@ de téléchargement.
 | Budget mémoire | 768 Mio si `deviceMemory` vaut 8, 384 Mio à 4 ou inconnu (Firefox, Safari), 96 Mio à 2, coupée en dessous |
 | Priorité | Un segment que hls.js charge lui-même (départ, seek hors réserve) passe seul, la réserve attend |
 | Seek | Ce qui sort de la nouvelle fenêtre est abandonné, un seek dans la réserve est immédiat |
-| Erreur | Le segment est oublié, hls.js le recharge avec ses propres reprises, la réserve attend 5 s |
-| Blocage | Un segment en cours que hls.js attend reçoit le même délai que hls.js, puis repasse au chargeur normal |
+| Erreur | Le segment est oublié, le chargeur patient de `public/backends.js` le redemande sans fin, la réserve attend 5 s |
+| Blocage | Un téléchargement muet pendant 15 s est abandonné. S'il était attendu par hls.js, il repasse au chargeur patient |
 | Désactivation | `localStorage.movieReserve = 'off'` pour un navigateur |
 | Hors champ | Safari en HLS natif (iPhone, iPad, Mac), qui gère seul son tampon |
 
