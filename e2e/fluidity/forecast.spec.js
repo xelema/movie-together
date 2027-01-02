@@ -15,9 +15,10 @@ test('[F36] @long a link at 0.9 times the film: the first stop comes where it wa
   await a.command('play');
   const from = await playing([a], { seconds: 2 });
   expect(from).not.toBeNull();
+  // What was said before the start was about waiting: the next look at the film is about the stop.
+  await a.page.waitForFunction(() => window.player.forecast?.state === 'risk', null, { timeout: 10_000 });
   const told = await a.page.evaluate(() => ({ ...window.player.forecast, text: document.querySelector('#forecast').textContent, position: window.player.position(), mbps: window.player.backend.meter.rate * 8 / 1e6 }));
   measure(`film ${mbit.toFixed(2)} Mbit/s, lien ${(mbit * 0.9).toFixed(2)}, mesuré ${told.mbps.toFixed(2)}, avant « ${before} », pendant « ${told.text} »`);
-  expect(told.state).toBe('risk');
   let stop = null;
   await expect.poll(async () => { stop = (await a.samples(from)).find(sample => sample.phase === 'buffering'); return !!stop; }, { timeout: 600_000, intervals: [1000] }).toBe(true);
   const error = Math.abs(told.at - stop.time) / (stop.time - told.position);
