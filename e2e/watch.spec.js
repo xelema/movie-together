@@ -435,16 +435,16 @@ test('track and settings choices stay viewer-local while only the transport move
     });
     await expect.poll(() => showingTracks(guest)).toBe(1);
     await expect.poll(async () => (await subtitleModes(guest))[0]).toBe('showing');
-    // Switch away while the first track's segment is still parsing. Once
-    // released, the fragment finishes in the parked state: its cues must still
-    // land there, before the track is ever re-selected.
+    // Switch away while the first track's segment is still on its way. hls.js gives that
+    // load up and asks for the segment again when the track comes back (since 1.7.5, before
+    // that its cues landed in the parked track): either way, the track must come back with them.
     await expect.poll(() => held).toBe(true);
     await guest.locator('#subtitles').selectOption('1');
     await expect.poll(async () => (await subtitleModes(guest))[1]).toBe('showing');
     releaseSubtitle();
-    await expect.poll(() => guest.locator('#video').evaluate(video => Array.from(video.textTracks).filter(track => ['subtitles', 'captions'].includes(track.kind))[0].cues?.length ?? 0)).toBeGreaterThan(0);
     await guest.locator('#subtitles').selectOption('0');
     await expect.poll(async () => (await subtitleModes(guest))[0]).toBe('showing');
+    await expect.poll(() => guest.locator('#video').evaluate(video => Array.from(video.textTracks).filter(track => ['subtitles', 'captions'].includes(track.kind))[0].cues?.length ?? 0)).toBeGreaterThan(0);
     // The reported failure was a showing track whose cues never activated.
     await expect.poll(() => guest.locator('#video').evaluate(video => Array.from(video.textTracks).filter(track => ['subtitles', 'captions'].includes(track.kind))[0].activeCues?.length ?? 0)).toBeGreaterThan(0);
     await expectSubtitleSize(guest);
