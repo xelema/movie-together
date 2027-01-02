@@ -16,9 +16,9 @@ Suivi de `docs/fluidity-roadmap.md`. Ce fichier permet de reprendre après une i
 | 4b. Coupures | #162 | en production | F18 à F20, F22 à F25 |
 | 5. Arrivées | #163 | en cours | F26 à F28 |
 | 6b. Redémarrage | #164 | en cours | F29, F30 |
-| 7a. Fenêtre de la réserve | | en cours | F33 |
-| 7b. Réserve sur disque | | en cours | F32, F34, F35 |
-| 8. Prévision | | en cours | F36, F37 |
+| 7a. Fenêtre de la réserve | #165 | en cours | F33 |
+| 7b. Réserve sur disque | #166 | en cours | F32, F34, F35 |
+| 8. Prévision | #167 | en cours | F36, F37 |
 
 F38 à F41 (tests unitaires, navigateur, `npm audit`, couleurs) valent pour chaque lot.
 
@@ -57,6 +57,16 @@ F38 à F41 (tests unitaires, navigateur, `npm audit`, couleurs) valent pour chaq
   redémarrage pouvait ramener toute la salle à la position d'un lecteur en panne.
 - **Un budget trop petit sacrifie d'abord ce que hls.js a déjà reçu**, et jamais les deux segments
   suivants. L'ordre inverse faisait retélécharger sans fin le même segment sur une TV.
+- **Une salle que plus personne ne regarde revient où ses spectateurs étaient**, même une fois leurs
+  places expirées. L'horloge, elle, avait continué pour personne.
+- **Le son ne va pas sur le disque**, sauf s'il pèse lourd : il doit rester à portée pour un
+  changement de langue.
+- **`rooms.json` reste à jour à côté de `state.json`** : une version plus ancienne remise en service
+  ne lit que lui.
+- **Un critère prouvé par plusieurs tests les exige tous** (`PROOFS`, `scripts/check-fluidity.js`).
+- **La simulation partage le lien entre deux téléchargements.** Un par un, elle annonçait l'arrêt
+  trop tard (15,5 % d'écart sur F36, 3 % ensuite).
+- **F36 part avec 25 s d'avance.** Un segment de 4 s pesait sinon 8 % du résultat à lui seul.
 - **La prévision de chacun est montrée aux autres** : celui qui lance est rarement celui dont la
   connexion est lente.
 
@@ -93,6 +103,15 @@ Avant, puis après. « Sans réserve » et « avec » parlent du film chargé d'
 | Film cassé, ou son jamais autorisé, chez un seul | la salle attend sans fin | aucun gel |
 | Serveur redémarré en 3 s, déploiement ou plantage | séance perdue, tout à refaire | aucun gel, tout le monde relié en 3,9 s |
 | Premiers sous-titres, Firefox | gel de 0,7 s chez l'autre | aucun |
+
+## Ce qui n'est pas prouvé
+
+- Rien n'a été mesuré sur une vraie TV LG ni sur un iPhone. La TV du banc est un Chromium qui se
+  présente comme elle.
+- Le débit réel depuis la Corée en soirée reste inconnu. Les liens du banc ont un débit constant.
+- La caméra est vérifiée après une websocket coupée, pas après la perte du lien vidéo lui-même : il
+  ne passe pas par le relais du banc.
+- F31 ne couvre pas `deploy/guard.sh`, que seule la CI exécute (`test/deploy.sh`, sous Linux).
 
 ## Points bloqués
 

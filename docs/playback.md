@@ -552,6 +552,8 @@ pendant le silence. Une seconde avant la fin de cette couverture, elle s'arrête
   rattrapage. Refusé si personne d'autre n'est prêt.
 - Si plus personne de connecté ne regarde, la salle s'arrête, et repart là où le premier revenu
   s'était arrêté.
+- Plus personne, et les places expirent : la salle revient où le plus avancé de ses spectateurs
+  était quand on l'a entendu pour la dernière fois. Une page qui a continué seule dit où elle en est.
 - Une commande porte son heure et n'est plus appliquée 5 s après.
 - Un départ reçu en retard ne fige plus la salle (`no-ack`) : il se rattrape.
 
