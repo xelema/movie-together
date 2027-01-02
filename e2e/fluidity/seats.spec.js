@@ -18,15 +18,15 @@ test('[F25] the camera is back after a cut, and a place nobody came back to paus
   for (const viewer of [a, b]) {
     await viewer.page.waitForFunction(() => window.player?.activated && window.player.state);
     await viewer.page.evaluate(() => document.querySelector('#webcam-toggle').click());
+    await sleep(1500);
   }
-  await expect.poll(async () => (await Promise.all([a, b].map(camera))).every(Boolean), { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => (await Promise.all([a, b].map(camera))).every(Boolean), { timeout: 30_000, message: 'both cameras are seen' }).toBe(true);
   await a.command('play');
   expect(await playing([a, b])).not.toBeNull();
   const { memberId } = await b.state(), from = Date.now();
   b.relay.fault('refuse', 'ws'); await sleep(5000); b.relay.ok();
   await expect.poll(async () => (await b.state()).memberId === memberId && await b.page.evaluate(() => window.player.ws.readyState), { timeout: 15_000 }).toBe(1);
-  await sleep(2000);
-  await expect.poll(async () => (await Promise.all([a, b].map(camera))).every(Boolean), { timeout: 15_000 }).toBe(true);
+  await expect.poll(async () => (await Promise.all([a, b].map(camera))).every(Boolean), { timeout: 15_000, message: 'both cameras are back' }).toBe(true);
   measure(`websocket coupée 5 s : même place, caméras visibles ${((Date.now() - from) / 1000 - 5).toFixed(1)} s après le retour`);
   expect(await playing([a, b], { timeout: 20_000 })).not.toBeNull();
   const gone = Date.now();

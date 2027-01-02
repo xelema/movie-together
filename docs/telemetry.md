@@ -306,14 +306,18 @@ Une ligne par transition, jamais par battement (`tickMs` = 200 ms) :
 - `movie`, `tune` — film chargé, seuils retunés.
 - `connect` — `{name, admin, ua, ip, sockets, sessions, members}`.
 - `refused` — refus de connexion nommé : `{reason, path, origin, ua, ip}` où
-  `reason` vaut `origin`, `session`, `access`, `expired`, `sockets`,
+  `reason` vaut `origin`, `session`, `access`, `expired`, `seat`, `sockets`,
   `capacity` ou `movie`. Un refus visant une room inexistante n'a pas de
   journal où écrire et reste muet.
 - `disconnect` — `{code, ms, messages, frames, dropped, reason}` ; `code` est le code
   de fermeture de la websocket (1000 : départ voulu, 1001 : page quittée ou proxy
   rechargé, 1006 : coupure sans au revoir), `dropped` compte
   les messages et trames ignorés au-delà du budget du socket.
-- `superseded` — un socket neuf de la même session arrive alors que le serveur
+- `seat` — la place d'un participant coupé : `{kind, ms}` où `kind` vaut `kept` (gardée, `ms`
+  avant qu'elle expire), `resumed` (reprise après `ms`) ou `expired` (personne n'est revenu, la
+  séance se met en pause). Une connexion remplacée par une neuve sur la même place donne un
+  `disconnect` `reason: replaced`, sans effet sur la séance.
+- `superseded` — (pages d'avant le protocole 2) un socket neuf de la même session arrive alors que le serveur
   tient encore l'ancien (reconnexion dont le prédécesseur n'a jamais fermé,
   second onglet) : le membre de l'ancien quitte la séance sans la mettre en
   pause. Le socket reste ouvert jusqu'à sa fermeture ou au balayage

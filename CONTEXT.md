@@ -52,6 +52,13 @@ vocabulaire partage.
   la rejoindre la fige. Pendant que le pseudo se saisit, il est **retenu** (held) : la
   seance ne le connait pas encore. Si elle joue, il ne la rejoint qu'une fois son
   tampon pret, ou au bout de quelques secondes.
+- **Place** (seat) : ce qu'un participant garde quand sa connexion se coupe. La page tire un
+  identifiant a son chargement et le presente a chaque connexion : la meme place rend le meme
+  participant, sans figer la seance. Une place que personne ne reprend expire apres
+  `outageMax` (120 s par defaut), et la seance se met alors en pause comme a tout depart. Dire
+  au revoir (bouton Quitter) la rend tout de suite. Une page rechargee reprend celle que sa
+  session avait laissee. Deux onglets ouverts ont chacun la leur.
+- **Absent** : un participant dont la place est gardee mais qui n'a plus de connexion.
 - **Seance instrumentee** (probe) : une seance creee avec le drapeau `probe`.
   Elle n'expire pas et survit aux redemarrages du serveur tant que son film
   reste pret. Elle sert a verifier le fonctionnement sur un appareil reel. Le

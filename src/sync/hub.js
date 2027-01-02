@@ -545,12 +545,14 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
   };
   const depart = (room, person) => { forget(room, person); peerLeft(room, person); if (rooms.has(room.id)) broadcast(room); };
   const cutOff = (room, person) => {
+    // A dead network closes nothing: the sweep noticed it, some time after the last word heard.
+    const kept = Math.max(0, room.outageMax - (Date.now() - person.ws.heardAt));
     Object.assign(person, { ws: null, absentAt: Date.now() });
-    record(room, { type: 'seat', kind: 'kept', member: person.id, ms: room.outageMax });
+    record(room, { type: 'seat', kind: 'kept', member: person.id, ms: kept });
     person.expiry = setTimeout(() => {
       record(room, { type: 'seat', kind: 'expired', member: person.id });
       depart(room, person);
-    }, room.outageMax);
+    }, kept);
     person.expiry.unref?.();
     if (rooms.has(room.id)) broadcast(room);
   };
@@ -601,7 +603,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       const back = v2 ? [...room.people.values()].find(person => person.session === session && person.seat === seat) : undefined;
       const id = back?.id ?? randomUUID(); let messages = 0, frames = 0, windowAt = Date.now();
       ws.session = session; ws.alive = true; ws.memberId = id; ws.v2 = v2;
-      ws.connectedAt = Date.now(); ws.received = { messages: 0, frames: 0, dropped: 0 };
+      ws.connectedAt = ws.heardAt = Date.now(); ws.received = { messages: 0, frames: 0, dropped: 0 };
       const isVi = room.languages?.includes('vi');
       const person = back ?? { id, session, seat: v2 ? seat : null, ws, absentAt: null, expiry: null, camera: false,
         name: session.admin ? (isVi ? 'Hôte / Chủ nhà' : 'Hôte / 호스트') : (isVi ? 'Invité / Khách' : 'Invité / 게스트') };
@@ -648,7 +650,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         sockets: [...room.clients].filter(client => client.session === session).length,
         sessions: countSessions(room), members: room.engine.members.size });
       broadcast(room);
-      ws.on('pong', () => { ws.alive = true; });
+      ws.on('pong', () => { ws.alive = true; ws.heardAt = Date.now(); });
       ws.on('error', () => {});
       // Over budget, the surplus is dropped, never the socket: a burst is what a
       // network that froze for a few seconds flushes at once, or a drag on the
@@ -665,6 +667,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       };
       ws.on('message', (data, isBinary) => {
         if (ws.replaced) return;
+        ws.heardAt = Date.now();
         if (Date.now() - windowAt >= 1000) { windowAt = Date.now(); messages = 0; frames = 0; limited = new Set(); }
         // Les trames PCM ont un budget propre, trois fois le rythme nominal
         // d'une écoute : une rafale est bornée sans toucher le compteur JSON.
