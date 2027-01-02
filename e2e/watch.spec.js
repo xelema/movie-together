@@ -389,6 +389,9 @@ test('admin manages a film and two named viewers join in their language with one
       const [a, b] = await Promise.all([host, guest].map(page => page.locator('#video').evaluate(video => video.currentTime)));
       return Math.abs(a - b);
     }, { timeout: 15_000 }).toBeLessThan(.35);
+    // Celui qui vient d'autoriser le son rattrape le film, puis compte à nouveau : la liste le dit
+    // à bon droit. La suite vaut pour une salle où plus rien ne change.
+    await expect.poll(() => latest.get(guest).members.some(member => member.waiting || member.catching), { timeout: 15_000 }).toBe(false);
     await guest.evaluate(() => { window.testParticipant = document.querySelector('#participants li'); });
     // One post-action state frame proves the list survived a real broadcast;
     // a fixed sleep only made the same check slower and less precise.
