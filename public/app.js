@@ -287,16 +287,23 @@ function updatePlayback(controller) {
   // A paused room waiting on the viewer's click is not loading: the overlay
   // would hide the central play button under an endless spinner.
   const loading = !phase || controller.recovering || (!controller.activated && phase !== 'paused');
+  const trouble = controller.loadTrouble;
+  const reconnecting = !trouble ? '' : trouble === 'stuck'
+    ? t('Une partie du film ne se charge pas, nouvel essai en cours…', '영화의 일부를 불러오지 못해 다시 시도하는 중…', 'Một phần phim không tải được, đang thử lại…')
+    : t('Reconnexion au film…', '영화에 다시 연결하는 중…', 'Đang kết nối lại với phim…');
   const message = controller.failure ? label(controller.failure) : navigator.onLine === false ? t('Connexion perdue. Séance en pause.', '연결이 끊겨 일시정지되었습니다.') : !phase && controller.lost ? t('Reconnexion…', '다시 연결 중…') :
     needsSound ? t('Un clic pour activer le son', '클릭하여 소리를 켜세요') :
-    loading ? t('Chargement du film…', '영화를 불러오는 중…') :
-    phase === 'buffering' ? waiting.length ? t(`En attente de ${waiting.join(', ')}…`, `${waiting.join(', ')} 님을 기다리는 중…`, `Đang chờ ${waiting.join(', ')}…`) : blockers.length ? t('Chargement du film…', '영화를 불러오는 중…') : t('La séance va commencer…', '곧 재생됩니다…', 'Buổi xem sắp bắt đầu…') : '';
+    loading ? reconnecting || t('Chargement du film…', '영화를 불러오는 중…') :
+    phase === 'buffering' ? waiting.length ? t(`En attente de ${waiting.join(', ')}…`, `${waiting.join(', ')} 님을 기다리는 중…`, `Đang chờ ${waiting.join(', ')}…`) : blockers.length ? reconnecting || t('Chargement du film…', '영화를 불러오는 중…') : t('La séance va commencer…', '곧 재생됩니다…', 'Buổi xem sắp bắt đầu…') : '';
   const overlay = !!message;
   const playing = controller.activated && ['playing', 'buffering'].includes(phase);
-  const key = JSON.stringify([message, controller.failure, needsSound, phase, playing, language()]);
+  // While the picture moves, a trouble is said on its edge and never over it.
+  const banner = overlay ? '' : reconnecting;
+  const key = JSON.stringify([message, banner, controller.failure, needsSound, phase, playing, language()]);
   if (controller.playbackUIKey === key) return;
   controller.playbackUIKey = key;
   $('buffering-overlay').hidden = !overlay;
+  $('playback-banner').hidden = !banner; $('playback-banner').textContent = banner;
   $('screen').dataset.overlay = String(overlay);
   const busy = overlay && !controller.failure && !needsSound;
   $('video').setAttribute('aria-busy', String(busy));

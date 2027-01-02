@@ -469,6 +469,22 @@ export class SyncPlayer {
     this.failure = message; this.activated = false; this.recovering = false;
     this.pauseLocal(); this.report(false); this.onActivation(false); this.onStatus(message);
   }
+  // The server answered no for a file of the film. The room says whether the session is over,
+  // like after a refused socket, or whether the file alone is missing.
+  async loadingRefused(message, status) {
+    this.failPlayback(message);
+    if (![401, 403, 404, 410].includes(status)) return;
+    const token = this.loadToken;
+    const room = await fetch(`/api/rooms/${this.roomId}`).then(response => response.status, () => null);
+    if (this.disposed || token !== this.loadToken || room === null) return;
+    this.failPlayback([401, 403, 404].includes(room) ? 'Room fermée ou session expirée.' : 'Une partie du film est introuvable sur le serveur.');
+  }
+  // What the film still waits for from the network, once it is worth saying: a retry nobody
+  // would notice stays silent as long as the buffer covers it.
+  get loadTrouble() {
+    const trouble = this.backend?.trouble ?? null;
+    return trouble && bufferEnd(this.video) - this.video.currentTime < this.sync.minBuffer ? trouble : null;
+  }
   seekLocal(position) { this.internalUntil = performance.now() + INTERNAL_EVENT_MS; this.video.currentTime = position; }
   load(movie) {
     const sameMovie = movie?.id === this.movie?.id;
@@ -498,7 +514,9 @@ export class SyncPlayer {
       { onTracksChanged: () => { this.applyTrackChoices(); this.tracks(); },
         onBuffered: () => { if (this.video.readyState >= 3) this.recovering = false; this.reportSoon(); },
         onStalled: () => { this.pauseLocal(); this.report(false); this.recovering = true; },
-        onFatal: message => this.failPlayback(message),
+        onFatal: (message, status) => this.loadingRefused(message, status),
+        // Gone from the server while chosen: back to none, and the film goes on.
+        onSubtitlesLost: () => { this.subtitleChoice = -1; this.tracks(); this.onStatus('Ces sous-titres ne sont plus disponibles.'); },
         onEvent: (type, fields) => this.emit(type, fields) });
     if (!this.backend) { this.failPlayback('Ce navigateur ne permet pas la lecture HLS.'); return; }
     this.offset = this.backend.timelineOffset;

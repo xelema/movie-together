@@ -3,7 +3,7 @@
 // Each owns track enumeration, track selection, fatal-error recovery and the
 // media-PTS anchor (timelineOffset) that maps séance positions onto media time.
 import { HLS_EVENTS, hlsErrorPayload, hlsEventPayload } from './hls-events.js';
-import { Reserve, reserveBudget, reserveLoader } from './reserve.js';
+import { INACTIVITY_MS, Reserve, reserveBudget, reserveLoader } from './reserve.js';
 
 // Native HLS lists chapters and metadata alongside subtitles in textTracks.
 const subtitleTracks = video => Array.from(video.textTracks ?? []).filter(track => ['subtitles', 'captions'].includes(track.kind));
@@ -38,6 +38,58 @@ export function createBackend(video, url, options, handlers) {
   return null;
 }
 
+// Everything hls.js loads goes through this loader, which never gives up on a server it cannot
+// reach: hls.js sees neither the failure nor its error counters, so nothing stops or ends the
+// film. An answer that says no (4xx) still goes through to it.
+const keepTrying = (config, count, timeout, response, retry) => retry || timeout || !response?.code;
+// Four seconds at most between two tries, so a link that comes back is used at once.
+const errorRetry = { maxNumRetry: Infinity, retryDelayMs: 1000, maxRetryDelayMs: 4000, shouldRetry: keepTrying };
+// A timeout has already cost its wait.
+const timeoutRetry = { maxNumRetry: Infinity, retryDelayMs: 0, maxRetryDelayMs: 0, shouldRetry: keepTrying };
+export const patientLoader = (Base, watch = {}) => class PatientLoader extends Base {
+  load(context, config, callbacks) {
+    const settled = name => callbacks[name] && ((...args) => { watch.settle?.(this, name === 'onSuccess'); return callbacks[name](...args); });
+    super.load(context, { ...config, loadPolicy: { ...config.loadPolicy, errorRetry, timeoutRetry } },
+      { ...callbacks, onSuccess: settled('onSuccess'), onError: settled('onError') });
+  }
+  retry(config) { super.retry(config); watch.retry?.(this, this.context, this.stats.retry); }
+  // A 35 MB segment on a slow link is long, not stuck: only silence counts.
+  arm() { clearTimeout(this.requestTimeout); this.requestTimeout = setTimeout(() => this.loadtimeout(), INACTIVITY_MS); }
+  loadprogress(event) { super.loadprogress(event); this.arm(); }
+  // hls.js arms its limit on the whole load when the headers arrive: replaced there too.
+  readystatechange() { super.readystatechange(); if ([2, 3].includes(this.loader?.readyState)) this.arm(); }
+  abort() { watch.settle?.(this, false); super.abort(); }
+  destroy() { watch.settle?.(this, false); super.destroy(); }
+};
+
+// What the patient loads still wait for. A file that keeps failing while others arrive is not
+// a lost network, and is worth a plainer message.
+const STUCK_TRIES = 10;
+export class LoadWatch {
+  constructor(onRetry) { this.failing = new Map(); this.onRetry = onRetry; }
+  retry(loader, context, tries) {
+    const entry = this.failing.get(loader) ?? { othersArrived: false };
+    this.failing.set(loader, Object.assign(entry, { tries }));
+    this.onRetry?.(context, tries);
+  }
+  settle(loader, success) {
+    this.failing.delete(loader);
+    if (success) for (const entry of this.failing.values()) entry.othersArrived = true;
+  }
+  get trouble() {
+    if (!this.failing.size) return null;
+    return [...this.failing.values()].some(entry => entry.othersArrived && entry.tries >= STUCK_TRIES) ? 'stuck' : 'retrying';
+  }
+}
+
+// First byte in 10 s, whole load in ten minutes: the patient loader cuts a silent one long
+// before. hls.js applies these counts itself to a 4xx, so they must stay finite.
+const LOAD_POLICY = { default: { maxTimeToFirstByteMs: 10_000, maxLoadTimeMs: 600_000,
+  timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
+  errorRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } };
+
+const subtitleError = data => data.frag?.type === 'subtitle' || data.context?.type === 'subtitleTrack' || /^subtitle/.test(data.details ?? '');
+
 // The byte cap must hold the buffer goal of this stream: on a high-bitrate
 // uncompressed film, a tight cap stalls the player far before the buffer goal.
 export const bufferBytes = (bufferGoal, bitrate) =>
@@ -59,6 +111,12 @@ export const SUBTITLE_PLACEHOLDER = 'data:,WEBVTT';
 // the adoption has to happen between the append and that first fetch attempt.
 export function releaseSubtitlePlaceholders(nodes, src) {
   for (const node of nodes) if (node.src === SUBTITLE_PLACEHOLDER) node.src = src;
+}
+
+// A track leaves 'disabled' before the film starts. Firefox stops the picture for an instant
+// when a track does so during playback, which froze the room at the first choice of subtitles.
+export function hideSubtitleTracks(nodes) {
+  for (const { track } of nodes) if (track?.mode === 'disabled') track.mode = 'hidden';
 }
 
 // hls.js parks unselected subtitle tracks in 'disabled', and a WebVTT fragment
@@ -116,11 +174,12 @@ export class HlsJsBackend {
   clock = () => performance.now();
 
   constructor(video, url, { timelineOffset = 0, bufferSeconds = 30, minBuffer = 8, sparing = false, bitrate, startPosition = -1 } = {},
-    { onTracksChanged, onBuffered, onStalled, onFatal, onEvent } = {}) {
+    { onTracksChanged, onBuffered, onStalled, onFatal, onSubtitlesLost, onEvent } = {}) {
     this.video = video; this.timelineOffset = timelineOffset; this.bitrate = bitrate; this.minBuffer = minBuffer;
-    this.mediaRecoveries = 0; this.networkRecoveries = 0; this.recoveredAt = -Infinity;
+    this.mediaRecoveries = 0; this.recoveredAt = -Infinity;
     const emit = (type, fields) => { try { onEvent?.(type, fields); } catch { } };
-    const Loader = window.Hls.DefaultConfig?.loader;
+    this.loads = new LoadWatch((context, tries) => emit('retrying', { file: String(context?.url ?? '').split('/').pop().slice(0, 80), n: tries }));
+    const Loader = window.Hls.DefaultConfig?.loader && patientLoader(window.Hls.DefaultConfig.loader, this.loads);
     const off = (() => { try { return localStorage.movieReserve === 'off'; } catch { return false; } })();
     const budget = off ? 0 : reserveBudget(globalThis.navigator?.deviceMemory, isMobileDevice());
     this.reserve = Loader && budget ? new Reserve({ budget, ...(sparing && SPARING_RESERVE), fragments: (type, level) =>
@@ -131,25 +190,33 @@ export class HlsJsBackend {
     });
     // startPosition lets a late joiner fetch the segment at the room position first, instead of the
     // opening minutes it would throw away after its first seek.
-    this.hls = new window.Hls({ ...(fLoader && { fLoader }), startPosition, ...bufferLengths(bufferSeconds, sparing),
+    this.hls = new window.Hls({ ...(Loader && { loader: Loader }), ...(fLoader && { fLoader }), startPosition, ...bufferLengths(bufferSeconds, sparing),
       maxBufferSize: bufferBytes(bufferSeconds, bitrate), backBufferLength: 60,
       startFragPrefetch: true, enableWorker: true,
       maxBufferHole: 0.5, highBufferWatchdogPeriod: 2, nudgeMaxRetry: 5, nudgeOffset: 0.1,
       // progressive fetch splits each 10 s fMP4 into chunks and aborts them on
       // refill; the server logs those as HTTP/2 stream resets. Plain XHR fetches.
       progressive: false,
-      fragLoadingTimeOut: 30_000, fragLoadingMaxRetry: 4, fragLoadingRetryDelay: 1000,
-      fragLoadingMaxRetryDelay: 8000, manifestLoadingTimeOut: 15_000, levelLoadingTimeOut: 15_000 });
+      fragLoadPolicy: LOAD_POLICY, playlistLoadPolicy: LOAD_POLICY, manifestLoadPolicy: LOAD_POLICY });
 
     floorForwardBuffer(this.hls.config, () => this.minBuffer + RESERVE_MARGIN);
 
     const trackController = this.hls.subtitleTrackController;
-    if (trackController) trackController.toggleTrackModes = () => pinSubtitleModes(trackController);
+    if (trackController) {
+      trackController.toggleTrackModes = () => pinSubtitleModes(trackController);
+      // hls.js reads the track modes back and takes the first hidden one for a choice of the
+      // viewer: it loaded subtitles nobody asked for. The choice only comes from applyChoices.
+      // An empty function would leave its polling timer running for the whole film.
+      trackController.onTextTracksChanged = () => clearInterval(trackController.subtitlePollingInterval);
+    }
     // The subtitle nodes land after the manifest is parsed, and hls.js may raise the
     // current one in the same task it appends it: adopt them as they arrive, before
     // the fetch the CSP would refuse (see releaseSubtitlePlaceholders).
     this.subtitleVtt = URL.createObjectURL(new Blob(['WEBVTT\n\n'], { type: 'text/vtt' }));
-    this.trackNodes = new MutationObserver(() => releaseSubtitlePlaceholders(video.querySelectorAll('track'), this.subtitleVtt));
+    this.trackNodes = new MutationObserver(() => {
+      const nodes = video.querySelectorAll('track');
+      releaseSubtitlePlaceholders(nodes, this.subtitleVtt); hideSubtitleTracks(nodes);
+    });
     this.trackNodes.observe(video, { childList: true });
     this.hls.loadSource(url); this.hls.attachMedia(video);
     // The recovery budget bounds a burst of fatal errors, not the life of the
@@ -158,7 +225,7 @@ export class HlsJsBackend {
     // the first one. A fragment buffered right after a recovery proves nothing:
     // a deterministic decode error would replay the same recovery forever.
     this.hls.on(window.Hls.Events.FRAG_BUFFERED, () => {
-      if (this.clock() - this.recoveredAt >= HEALTHY_AFTER_RECOVERY_MS) { this.mediaRecoveries = 0; this.networkRecoveries = 0; }
+      if (this.clock() - this.recoveredAt >= HEALTHY_AFTER_RECOVERY_MS) this.mediaRecoveries = 0;
       onBuffered?.();
     });
     for (const name of ['MANIFEST_PARSED', 'AUDIO_TRACKS_UPDATED', 'SUBTITLE_TRACKS_UPDATED']) {
@@ -175,11 +242,13 @@ export class HlsJsBackend {
     this.hls.on(window.Hls.Events.ERROR, (event, data) => {
       try { emit('mediaError', hlsErrorPayload(data, this.hls)); } catch { }
       if (!data.fatal) return;
+      // Subtitles the server no longer has: hls.js has stopped every load by now, the film goes on without them.
+      if (subtitleError(data)) { this.hls.subtitleTrack = -1; this.hls.startLoad(video.currentTime); onSubtitlesLost?.(); return; }
       onStalled?.();
-      // Hls.js already retries transient requests. Bound recovery after a fatal error.
+      // The loader outlasts any outage, so a fatal network error is an answer that says no. Only
+      // decoding is worth a second try, bounded.
       if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && this.mediaRecoveries++ < 1) { this.recoveredAt = this.clock(); this.hls.recoverMediaError(); }
-      else if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && this.networkRecoveries++ < 1) { this.recoveredAt = this.clock(); this.hls.startLoad(video.currentTime); }
-      else onFatal?.('Chargement interrompu. Rechargez la page pour réessayer.');
+      else onFatal?.('Chargement interrompu. Rechargez la page pour réessayer.', data.response?.code);
     });
   }
 
@@ -197,8 +266,12 @@ export class HlsJsBackend {
   subtitleTracks() {
     return this.hls.subtitleTracks.map((track, index) => ({ index, label: track.name || track.lang }));
   }
+  // Null when every load goes through, 'retrying' while some wait for the network, 'stuck' when
+  // one file keeps failing although others arrive.
+  get trouble() { return this.loads.trouble; }
   applyChoices(audio, subtitles) {
-    if (this.hls.audioTracks[audio] && this.hls.audioTrack !== audio) this.hls.audioTrack = audio;
+    // `audioTrack` empties the sound at once, `nextAudioTrack` once the new language has arrived.
+    if (this.hls.audioTracks[audio] && this.hls.audioTrack !== audio) this.hls[this.video.readyState >= 2 ? 'nextAudioTrack' : 'audioTrack'] = audio;
     if (subtitles < 0 || this.hls.subtitleTracks[subtitles]) {
       if (this.hls.subtitleTrack !== subtitles) this.hls.subtitleTrack = subtitles;
       this.hls.subtitleDisplay = subtitles >= 0;

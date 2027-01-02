@@ -238,6 +238,8 @@ entière reste sans journal.
   `s` et `mb` donnent la réserve restante après la remise, en secondes de
   film contiguës et en Mio. Absent sur Safari natif et quand la réserve est
   coupée (`localStorage.movieReserve = 'off'`).
+- `retrying` — un chargement du film attend le réseau : `{file, n}` (`n` : essais déjà
+  faits). hls.js n'en sait rien, aucune `mediaError` ne l'accompagne.
 - `mediaError` — erreur hls.js (fatale ou non) : `{type, details, fatal, reason,
   errmsg, level, sn, start, end, bytes, ranges, sbranges, bufferLen}`.
 - `video-<événement>` — `loadedmetadata`, `loadeddata`, `canplay`, `playing`,

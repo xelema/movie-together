@@ -344,7 +344,7 @@ Limites connues :
 | OffscreenCanvas, WebCodecs, WebGPU | Déplacement ou remplacement du rendu à envisager si les optimisations simples ne suffisent pas. La gestion des images, leur transfert et la disponibilité du décodeur HEVC demanderaient un autre pipeline |
 | Table de conversion couleur pré calculée | Pourrait réduire les calculs du shader, au prix d'interpolation, de mémoire et de nouveaux tests HDR. Aucun gain garanti face au coût de l'import vidéo |
 | Cache et serveur | Les segments privés sont déjà réutilisables après contrôle d'accès et validation ETag. Aucun changement de confidentialité pour gagner une requête |
-| Préchargement massif | Adopté en novembre 2026 sous forme de réserve hors MSE (`public/reserve.js`), voir `docs/global-delivery.md`. Les reprises et les erreurs restent confiées à Hls.js |
+| Préchargement massif | Adopté en novembre 2026 sous forme de réserve hors MSE (`public/reserve.js`), voir `docs/global-delivery.md`. Les reprises suivent la section « Chargement : ne jamais abandonner » |
 | Téléchargement parallèle d'un même segment | Rien à gagner avec BBR sur le banc longue distance, sauf sur un lien saturé (+20 %). Non retenu |
 | Variation de vitesse ou interpolation d'images | Non ajoutées : l'audio doit rester à vitesse normale et les images d'origine doivent être conservées |
 
@@ -470,6 +470,36 @@ de la piste audio la plus courte si elle va plus loin. Les films préparés avan
 cette mesure sont corrigés au démarrage du serveur. Les navigateurs arrondissent
 à la microseconde la fin de ce qu'ils tiennent, la salle accepte donc 50 ms de
 moins (`END_SLACK`, `src/sync/room.js`).
+
+## Chargement : ne jamais abandonner
+
+Une panne réseau ne doit ni arrêter ni finir un film que le tampon couvre encore.
+
+- **Le chargeur réessaie lui-même** (`patientLoader`, `public/backends.js`), pour tout ce que
+  hls.js charge : manifeste, listes, segments, sous-titres. hls.js ne voit jamais la panne, donc
+  n'arrête aucun chargement et ne vide pas son compteur d'erreurs. Serveur injoignable ou réponse
+  5xx : nouvel essai après 1, 2 puis 4 s, sans fin. Requête muette : nouvel essai aussitôt.
+- **Seul le silence compte, pas la durée.** Un segment de 35 Mo à 8 Mbit/s met 35 s à arriver. Une
+  limite sur la durée totale le coupait et le recommençait sans fin. La limite porte donc sur
+  15 s sans recevoir un octet (`INACTIVITY_MS`), dans ce chargeur comme dans la réserve.
+- **Une réponse 4xx reste une erreur.** hls.js l'essaie un nombre fini de fois, puis le lecteur
+  s'arrête et demande à la salle pourquoi : session expirée, ou fichier absent du serveur.
+- **Une erreur de sous-titres n'arrête plus le film.** Une piste retirée du serveur est
+  désélectionnée, et le chargement du film repart.
+- Une erreur de décodage garde sa reprise unique, rendue après une minute saine.
+- Le message « Reconnexion au film » n'apparaît que si l'avance passe sous `minBuffer`, au bord
+  de l'image tant qu'elle avance. Dix échecs sur un même fichier pendant que les autres
+  arrivent donnent un message plus précis.
+
+**Pistes.** L'application est seule à choisir les sous-titres. hls.js relit le mode des pistes et
+prenait la première piste `hidden` pour un choix du spectateur : il la téléchargeait pour rien.
+`onTextTracksChanged` est neutralisé, et chaque piste passe en `hidden` avant la lecture. Firefox
+arrête l'image un instant quand une piste quitte `disabled` pendant le film, ce qui gelait la salle
+au premier choix. Un changement de langue passe par `nextAudioTrack`, qui ne vide l'ancien son
+qu'à l'arrivée du nouveau.
+
+Ces points s'appuient sur des parties privées de hls.js. `test/hls-internals.test.js` les vérifie
+sur le fichier livré, et la version est dans l'URL de la page.
 
 ## Départ commun
 
