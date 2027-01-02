@@ -61,7 +61,7 @@ export class Room {
   save() {
     const time = this.now();
     return { epoch: this.epoch, phase: this.phase, position: this.positionAt(time), wantsPlay: this.wantsPlay, duration: this.duration,
-      members: [...this.members].filter(([, member]) => member.v2).map(([id, { catching, lastPosition, report }]) => ({ id, catching, lastPosition,
+      members: [...this.members].filter(([, member]) => member.v2).map(([id, { catching, astray, failed, lastPosition, report }]) => ({ id, catching, astray, failed, lastPosition,
         report: report && { ready: report.ready, position: report.position, bufferedUntil: report.bufferedUntil, coverUntil: report.coverUntil, rtt: report.rtt, age: time - report.receivedAt } })) };
   }
 
@@ -72,12 +72,15 @@ export class Room {
   restore(saved, { downtime, patience = 15_000, playOn = 30_000 }) {
     const time = this.now();
     Object.assign(this, { epoch: saved.epoch, duration: saved.duration, wantsPlay: saved.wantsPlay, cause: 'restart' });
-    for (const { id, catching, lastPosition, report } of saved.members) {
-      this.join(id, { v2: true });
-      Object.assign(this.members.get(id), { connected: false, catching: !!catching, lastPosition,
+    // All of them first: each arrival would send those already away to catch up.
+    for (const { id } of saved.members) this.join(id, { v2: true });
+    for (const { id, catching, astray, failed, lastPosition, report } of saved.members) {
+      Object.assign(this.members.get(id), { connected: false, catching: !!catching, astray: !!astray, failed: !!failed, lastPosition,
         report: report && { bufferedStart: null, ackStartsAt: null, blockers: null, failure: null, ...report, receivedAt: time - report.age - downtime } });
     }
     this.epoch = saved.epoch;
+    // Nobody it can wait for came through (signed out, or on an older page): it is as if they had all left.
+    if (!this.counted().length) { Object.assign(this, { wantsPlay: false, phase: 'paused', position: saved.position, startsAt: null }); return; }
     const went = saved.phase === 'playing' && downtime < playOn;
     this.position = Math.min(this.duration ?? Infinity, saved.position + (went ? downtime / 1000 : 0));
     if (went) { this.phase = 'playing'; this.startsAt = time; this.ackBy = Infinity; return; }
@@ -193,6 +196,7 @@ export class Room {
   freeze(cause = 'unknown', stuck = []) {
     this.cause = cause;
     this.stuck = stuck;
+    this.patientUntil = null;
     this.position = this.positionAt();
     this.startsAt = null;
     this.phase = this.wantsPlay ? 'buffering' : 'paused';
@@ -221,7 +225,7 @@ export class Room {
     // Before the film, or in a room nobody watches, it is waited for like anybody.
     const late = v2 && this.phase !== 'paused' && this.watched();
     if (this.members.has(id)) throw new Error('Participant already joined');
-    this.members.set(id, { sequence: -1, report: null, v2, connected: true, catching: late, steadyAt: null, switchingAt: null, lastPosition: null, heardAt: this.now(), returning: false });
+    this.members.set(id, { sequence: -1, report: null, v2, connected: true, catching: late, steadyAt: null, switchingAt: null, lastPosition: null, heardAt: this.now(), returning: false, astray: late });
     if (late) return { snapshot: this.snapshot(), changed: true };
     this.abandoned = false;
     this.freeze('join', [{ id, waiting: true, reason: 'join', blockers: [], failure: null }]);
@@ -237,7 +241,10 @@ export class Room {
     Object.assign(member, { sequence: -1, connected: true, heardAt: this.now(), returning: true });
     // Nobody was watching: the film did not go on for anybody, whether the room has stopped
     // since or still believed in what this member said it held.
-    const position = Number.isFinite(at) ? at : this.abandoned ? member.lastPosition : null;
+    // A page that never was in step (still arriving, film broken, sound not allowed) says nothing of
+    // where the film is. Nor does the first one back when another still plays on what it holds.
+    const time = this.now(), others = this.phase === 'playing' && this.counted().some(([other, seat]) => other !== id && this.coasting(seat, this.positionAt(time), time));
+    const position = member.astray || others ? null : Number.isFinite(at) ? at : this.abandoned ? member.lastPosition : null;
     if (position !== null && (this.abandoned || (alone && this.phase === 'playing' && this.positionAt() - position > IN_STEP))) {
       this.freeze('resume');
       this.position = Math.max(0, Math.min(this.position, position));
@@ -364,9 +371,10 @@ export class Room {
     member.report = { position, bufferedUntil, bufferedStart, coverUntil, ready, ackStartsAt, receivedAt: this.now(),
       rtt: Number.isFinite(rtt) && rtt >= 0 ? rtt : null,
       blockers: blockers?.map(cleanText) ?? null, failure: failure === null ? null : cleanText(failure) };
+    if (ready && Math.abs(position - this.positionAt()) <= IN_STEP) member.astray = false;
     // What no wait will mend: a film this member can no longer play, or a sound its viewer has
     // not allowed yet. Nobody stays stopped for that.
-    if (failure !== null || blockers?.includes('sound')) this.letCatchUp(member);
+    if (failure !== null || blockers?.includes('sound')) { this.letCatchUp(member); member.astray = true; }
     // An older page does not catch up by itself: mended, it counts at once.
     else if (!member.v2) member.catching = false;
     // Back from a silence and not in step yet (a phone that was locked, a film moved meanwhile):
@@ -413,6 +421,7 @@ export class Room {
     } else if (this.wantsPlay && this.duration !== null && counted.length &&
       counted.every(([, member]) => this.healthy(member, this.minBuffer, position, time) && this.aligned(member.report, position))) {
       this.phase = 'playing';
+      this.patientUntil = null;
       this.startsAt = time + this.lead();
       this.ackBy = time + this.startDelay + 500;
     }

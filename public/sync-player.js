@@ -75,7 +75,7 @@ export class SyncPlayer {
     this.waitingAt = null; this.stallAt = null;
     this.rateWorks = true; this.holdUntil = null;
     // A clock measured on a new connection takes over once it is as good as the one in use.
-    this.nextClock = null; this.bootId = null; this.protocol = 1; this.restarted = false; this.heldState = null;
+    this.nextClock = null; this.bootId = null; this.clockBoot = null; this.protocol = 1; this.restarted = false; this.heldState = null;
     this.aim = null; this.asked = null; this.switchingUntil = 0;
     this.retries = 0; this.listeners = []; this.observers = [];
     // Defaults until the room publishes its sync policy in welcome.
@@ -335,6 +335,8 @@ export class SyncPlayer {
   connect() {
     if (this.disposed) return;
     clearTimeout(this.retry); this.retry = null;
+    // What the last connection had begun to measure, and the state that waited for it, go with it.
+    this.nextClock = null; this.heldState = null;
     // One connection at a time: what the last one still says is ignored from here on.
     const old = this.ws, connectAt = this.connectAt = performance.now();
     // Where the picture is, for a room that stopped because nobody was left to watch.
@@ -363,7 +365,7 @@ export class SyncPlayer {
       if (message.type === 'pong') {
         (this.nextClock ?? this.clock).sample(message.sentAt, performance.now(), message.serverNow);
         if (this.nextClock?.ready) {
-          this.clock = this.nextClock; this.nextClock = null;
+          this.clock = this.nextClock; this.nextClock = null; this.clockBoot = this.bootId;
           // The first state of a server that restarted waited for the clock it is written in.
           if (this.heldState) { const held = this.heldState; this.heldState = null; this.receiveState(held); }
         }
@@ -377,8 +379,12 @@ export class SyncPlayer {
         this.memberId = message.id;
         // Another run of the server: its clock started over. What the room says next is read on
         // it, and until it is measured the film goes on, on the old state and the old clock.
-        this.restarted = this.bootId !== null && message.bootId !== this.bootId;
-        this.bootId = message.bootId ?? null; this.protocol = message.protocol ?? 1;
+        // Compared to the run the clock in use was measured on: the connection before this one may have
+        // dropped before it measured anything.
+        this.bootId = message.bootId ?? null;
+        if (!this.nextClock) this.clockBoot = this.bootId;
+        this.restarted = this.clockBoot !== null && this.bootId !== this.clockBoot;
+        this.protocol = message.protocol ?? 1;
         this.applySync(message.sync);
       }
       if (message.type === 'error') this.onStatus(message.error);

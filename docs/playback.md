@@ -535,8 +535,8 @@ le relancer. Le son et les pistes restent libres. En pause ou en attente, rien n
 
 - Une websocket muette depuis 4 s est remplacée, sans attendre une fermeture qui peut ne jamais
   venir. Une seule ouverture à la fois, abandonnée après 5 s.
-- L'horloge de la nouvelle connexion se remplit à part, et remplace l'ancienne après trois mesures,
-  ou tout de suite si le serveur a redémarré (`bootId`).
+- L'horloge de la nouvelle connexion se remplit à part, et remplace l'ancienne après trois mesures.
+  Si le serveur a redémarré (`bootId`), ce que dit la salle attend cette horloge.
 - **Rattraper seul.** Un lecteur en retard, ou resté en pause pendant que la salle joue, se
   déplace dans ce qu'il a chargé. Si la salle est ailleurs, il vise devant elle et l'attend, et
   chaque nouvelle visée va deux fois plus loin que la précédente.

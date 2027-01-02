@@ -65,9 +65,6 @@ install -d -m 700 "$STATE/work"
 install -d -o 1000 -g 1000 -m 755 "$DATA"
 install -d -o 1000 -g 1000 -m 755 "$DATA/uploads" "$DATA/telemetry"
 
-# Les seances et les sessions d'une preview ne survivent pas a son redeploiement.
-rm -f -- "${DATA:?}/state.json"
-
 # --- films de production, en lecture seule -------------------------------------
 lower="/var/lib/docker/volumes/$PROD_DATA_VOLUME/_data"
 install -d -m 755 "$DATA/movies"
@@ -139,6 +136,14 @@ mv -f "$tmp_env" "$STATE/preview.env"
 chmod 600 "$STATE/preview.env"
 
 log "preview $PR : $IMAGE"
+# Les seances et les sessions d'une preview ne survivent pas a son redeploiement. Le serveur ecrit
+# ce fichier en s'arretant : il part donc d'abord.
+docker compose \
+  --project-name "pr-$PR" \
+  --env-file "$STATE/preview.env" \
+  --file "$STATE_ROOT/compose.preview.yaml" \
+  down --remove-orphans
+rm -f -- "${DATA:?}/state.json"
 docker compose \
   --project-name "pr-$PR" \
   --env-file "$STATE/preview.env" \
