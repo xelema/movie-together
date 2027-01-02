@@ -108,6 +108,12 @@ test('changing language is not a shortage, for five seconds', () => {
   assert.equal(bed.room.phase, 'playing');
   for (let i = 0; i < 10; i++) { dry(); bed.run(0.2); }
   assert.equal(bed.room.phase, 'buffering');
+  // Going through the languages: each change has its own five seconds.
+  const quick = setup(); quick.play();
+  for (let change = 1; change <= 4; change++) for (let i = 0; i < 15; i++) {
+    quick.people.b.fields = { bufferedUntil: quick.room.positionAt() + 1, switching: change }; quick.run(0.2);
+  }
+  assert.equal(quick.room.phase, 'playing');
 });
 
 test('the room goes on without somebody on request, if anybody is left to watch', () => {

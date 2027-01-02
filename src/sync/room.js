@@ -287,7 +287,7 @@ export class Room {
     const bound = (this.duration ?? Infinity) + 1;
     if (!Number.isFinite(position) || position < 0 || position > bound ||
       (bufferedStart !== null && (!Number.isFinite(bufferedStart) || bufferedStart < 0 || bufferedStart > bound)) ||
-      (coverUntil !== null && !Number.isFinite(coverUntil)) || typeof switching !== 'boolean' ||
+      (coverUntil !== null && !Number.isFinite(coverUntil)) || !(typeof switching === 'boolean' || Number.isSafeInteger(switching)) ||
       !Number.isFinite(bufferedUntil) || bufferedUntil < position || bufferedUntil > bound || typeof ready !== 'boolean' ||
       (ackStartsAt !== null && ackStartsAt !== this.startsAt) ||
       (blockers !== null && (!Array.isArray(blockers) || blockers.length > 12 || blockers.some(name => typeof name !== 'string' || name.length > 40))) ||
@@ -296,7 +296,10 @@ export class Room {
     }
     member.sequence = sequence;
     member.lastPosition = position;
-    member.switchingAt = switching ? member.switchingAt ?? this.now() : null;
+    // A number per change: each one has its own five seconds.
+    if (!switching) member.switchingAt = null;
+    else if (member.switching !== switching || member.switchingAt === null) member.switchingAt = this.now();
+    member.switching = switching;
     member.report = { position, bufferedUntil, bufferedStart, coverUntil, ready, ackStartsAt, receivedAt: this.now(),
       rtt: Number.isFinite(rtt) && rtt >= 0 ? rtt : null,
       blockers: blockers?.map(cleanText) ?? null, failure: failure === null ? null : cleanText(failure) };

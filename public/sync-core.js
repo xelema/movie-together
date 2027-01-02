@@ -121,11 +121,12 @@ export const speedObeyed = (rate, progress) => rate > 1 ? progress >= 1 + (rate 
 // failing gate; the names ride the report so a stuck séance can say why.
 export function readyBlockers({ state, failure, rendererReady, recovering, activated,
   clockReady, hidden, online, silent, coasting = false, seeking, readyState, stalled = false, stalledFor = Infinity,
-  ahead = 0, lowBuffer = Infinity, paused, position, target, serverNow }) {
+  ahead = 0, lowBuffer = Infinity, switching = false, paused, position, target, serverNow }) {
   const running = state.phase === 'playing' && serverNow > state.startsAt + 700;
   // Only while the film runs: before a start, it would let the room go before a seek has landed.
   // And only with film in hand: a real shortage stops the room at once.
-  const graced = state.phase === 'playing' && serverNow > state.startsAt && ahead > lowBuffer && stalledFor < STALL_GRACE_MS;
+  // A change of language is short of sound by nature: the room knows, for as long as it lasts.
+  const graced = state.phase === 'playing' && serverNow > state.startsAt && (switching || (ahead > lowBuffer && stalledFor < STALL_GRACE_MS));
   const blockers = [];
   if (failure) blockers.push('failure');
   if (!rendererReady) blockers.push('renderer');

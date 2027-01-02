@@ -5,6 +5,7 @@
 import { HLS_EVENTS, hlsErrorPayload, hlsEventPayload } from './hls-events.js';
 import { INACTIVITY_MS, Reserve, reserveBudget, reserveLoader } from './reserve.js';
 import { isTv } from './device.js';
+import { SideTracks, sideLoader } from './side-tracks.js';
 
 // Native HLS lists chapters and metadata alongside subtitles in textTracks.
 const subtitleTracks = video => Array.from(video.textTracks ?? []).filter(track => ['subtitles', 'captions'].includes(track.kind));
@@ -156,6 +157,8 @@ export const RESERVE_MARGIN = 1;
 // ahead keeps a distant link busy, more would delay the one that is needed first.
 const SPARING_RESERVE = { ahead: 5, parallel: 1 };
 const bufferLengths = (seconds, sparing) => ({ maxBufferLength: seconds, maxMaxBufferLength: sparing ? seconds : seconds * 2 });
+// Film in reserve before the other languages are worth a download.
+const SIDE_AFTER_SECONDS = 20;
 // Healthy playback needed after a fatal-error recovery before the budget refills.
 const HEALTHY_AFTER_RECOVERY_MS = 60_000;
 export function floorForwardBuffer(config, floor) {
@@ -188,7 +191,7 @@ export class HlsJsBackend {
     this.mediaRecoveries = 0; this.recoveredAt = -Infinity;
     const emit = (type, fields) => { try { onEvent?.(type, fields); } catch { } };
     this.loads = new LoadWatch((context, tries) => emit('retrying', { file: String(context?.url ?? '').split('/').pop().slice(0, 80), n: tries }));
-    const Loader = window.Hls.DefaultConfig?.loader && patientLoader(window.Hls.DefaultConfig.loader, this.loads);
+    const Loader = window.Hls.DefaultConfig?.loader && sideLoader(patientLoader(window.Hls.DefaultConfig.loader, this.loads), () => this.side);
     const off = (() => { try { return localStorage.movieReserve === 'off'; } catch { return false; } })();
     const memory = globalThis.navigator?.deviceMemory, tv = isTv();
     const budget = off ? 0 : reserveBudget(memory, isMobileDevice(), tv);
@@ -211,6 +214,11 @@ export class HlsJsBackend {
       fragLoadPolicy: LOAD_POLICY, playlistLoadPolicy: LOAD_POLICY, manifestLoadPolicy: LOAD_POLICY });
 
     floorForwardBuffer(this.hls.config, () => this.minBuffer + RESERVE_MARGIN);
+    // Not before the film itself is safe: what it needs next goes first on the link.
+    this.sparing = sparing;
+    if (this.reserve) this.side = new SideTracks({ position: () => video.currentTime,
+      tracks: () => this.hls.audioTracks.filter((track, index) => index !== this.hls.audioTrack).map(track => track.url),
+      idle: () => !this.sparing && !this.reserve.urgent && this.reserve.seconds > SIDE_AFTER_SECONDS });
 
     const trackController = this.hls.subtitleTrackController;
     if (trackController) {
@@ -265,7 +273,7 @@ export class HlsJsBackend {
 
   // The room's thresholds can change at runtime; hls.js reads its config live.
   setBufferGoal(minBuffer, bufferSeconds, sparing = false) {
-    this.minBuffer = minBuffer;
+    this.minBuffer = minBuffer; this.sparing = sparing;
     this.reserve?.pace(sparing ? SPARING_RESERVE : {});
     Object.assign(this.hls.config, { ...bufferLengths(bufferSeconds, sparing),
       maxBufferSize: bufferBytes(bufferSeconds, this.bitrate) });
@@ -292,7 +300,7 @@ export class HlsJsBackend {
       this.hls.subtitleDisplay = subtitles >= 0;
     }
   }
-  destroy() { this.trackNodes.disconnect(); URL.revokeObjectURL(this.subtitleVtt); this.reserve?.destroy(); this.hls.destroy(); }
+  destroy() { this.trackNodes.disconnect(); URL.revokeObjectURL(this.subtitleVtt); this.reserve?.destroy(); this.side?.destroy(); this.hls.destroy(); }
 }
 
 export class NativeHlsBackend {

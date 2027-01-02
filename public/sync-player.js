@@ -753,7 +753,7 @@ export class SyncPlayer {
   changeTrack(type, index) {
     // The old sound goes before the new one has arrived: for a few seconds a short buffer is the
     // change itself, not a shortage the others should stop for.
-    if (type === 'audio' && index !== this.audioChoice) this.switchingUntil = performance.now() + SWITCHING_MS;
+    if (type === 'audio' && index !== this.audioChoice) { this.switchingUntil = performance.now() + SWITCHING_MS; this.switches = (this.switches ?? 0) + 1; }
     if (type === 'audio') this.audioChoice = index; else this.subtitleChoice = index;
     this.applyTrackChoices();
   }
@@ -900,7 +900,9 @@ export class SyncPlayer {
     if (!(this.ws?.bufferedAmount > 0)) this.drainedAt = now;
     else if (now - (this.drainedAt ?? now) > SOCKET_STALL_MS) return;
     const position = this.position();
+    const switching = now < this.switchingUntil;
     let blockers = readyBlockers({
+      switching,
       state: this.state, failure: this.failure,
       rendererReady: !this.colorRenderer || (this.colorRenderer.ready && !this.colorRenderer.failed),
       recovering: this.recovering, activated: this.activated, clockReady: this.clock.ready,
@@ -931,7 +933,7 @@ export class SyncPlayer {
     const sequence = this.sequence++;
     this.send({ type: 'report', epoch: this.state.epoch, sequence, position,
       bufferedUntil,
-      bufferedStart, coverUntil: Math.round(coverUntil * 1000) / 1000, switching: performance.now() < this.switchingUntil || undefined,
+      bufferedStart, coverUntil: Math.round(coverUntil * 1000) / 1000, switching: switching ? this.switches : undefined,
       ready, rtt: this.clock.ready ? Math.round(this.clock.worst) : undefined,
       blockers: ready ? undefined : blockers, failure: this.failure ?? null,
       ackStartsAt: ready && this.scheduled === this.state.startsAt ? this.scheduled : null });
