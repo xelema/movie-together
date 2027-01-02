@@ -125,12 +125,17 @@ export class Room {
     return { snapshot: this.snapshot(), changed: this.epoch !== mark.epoch || this.phase !== mark.phase };
   }
 
-  join(id) {
+  // `v2`: a page that knows how to come back to its seat and to catch up by itself.
+  join(id, { v2 = false } = {}) {
     if (this.members.has(id)) throw new Error('Participant already joined');
-    this.members.set(id, { sequence: -1, report: null });
+    this.members.set(id, { sequence: -1, report: null, v2 });
     this.freeze('join', [{ id, waiting: true, reason: 'join', blockers: [], failure: null }]);
     return { snapshot: this.snapshot(), changed: true };
   }
+
+  // The same member on a new connection: nothing of it changes for the others. Its page counts
+  // its reports from zero again.
+  resume(id) { this.requireMember(id).sequence = -1; }
 
   // `superseded`: the person is still here behind another socket of the same
   // session (a reconnect whose predecessor never closed, a second tab). Only

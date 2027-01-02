@@ -73,7 +73,11 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
   const iceServers = parseIceServers(env?.WEBRTC_ICE_SERVERS);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8192 });
   const rooms = new Map();
-  const countSessions = room => new Set([...room.clients].map(client => client.session)).size;
+  // One run of this server: a page that finds another one knows its clock started over.
+  const bootId = randomUUID();
+  // Somebody cut off still holds a place: nobody else can have it.
+  const countSessions = room => new Set([...[...room.clients].map(client => client.session),
+    ...[...room.people.values()].map(person => person.session)]).size;
   const fmt1 = value => +Number(value).toFixed(1);
 
   // Server-side séance journal: one line per transition, through the injected
@@ -82,15 +86,15 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     journal?.write(`${room.code}-server`, [{ at: Date.now(), room: room.code, ...entry }]);
 
   const memberName = (room, id) => {
-    for (const client of room.clients) {
-      if (client.memberId === id) return client.displayName;
-    }
+    const person = room.people.get(id);
+    if (person) return person.name;
     return (room.languages ?? room.voice?.pair)?.includes('vi') ? 'Invité / Khách' : 'Invité / 게스트';
   };
 
   const memberDetails = room => [...room.engine.members.keys()].map(id => ({
     id,
     name: memberName(room, id),
+    ...(room.people.get(id)?.ws ? {} : { absent: true }),
     ...room.engine.memberStatus(id),
   }));
 
@@ -101,7 +105,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     ...(room.voice ? { voice: room.voice } : {}), ...(room.webcam ? { webcam: room.webcam } : {}),
     state: snapshot, movie,
     sync: { minBuffer: room.engine.minBuffer, lowBuffer: room.engine.lowBuffer },
-    members: details ? members : members.map(({ id, name, waiting }) => ({ id, name, waiting })),
+    members: details ? members : members.map(({ id, name, waiting, absent }) => ({ id, name, waiting, absent })),
   });
 
   const state = (room, { details = true } = {}) =>
@@ -358,7 +362,8 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       return;
     }
     if (message.action === 'status') {
-      ws.webcamActive = !!message.active;
+      const person = room.people.get(ws.memberId);
+      if (person) person.camera = !!message.active;
       const data = JSON.stringify({ type: 'webcam', action: 'status', from: ws.memberId, name: ws.displayName, active: !!message.active });
       for (const client of others) client.send(data);
       record(room, { type: 'webcam', kind: 'status', from: ws.memberId, active: !!message.active });
@@ -450,6 +455,9 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     const room = { id, tag: id.slice(0, 8), code, expires: Date.now() + (probe ? 10 * 365 * 86400_000 : settings.get('ttlHours') * 3600_000), movieId,
       engine: new Room({ ...thresholds, reportTimeout: settings.get('reportTimeout') * 1000,
         startDelay: settings.get('startDelay') * 1000 }), clients: new Set(),
+      // Who is in the room, by member: name, session, seat, and the socket they are on now.
+      // `ws` is null while they are cut off and their seat is kept.
+      people: new Map(), outageMax: settings.get('outageMax') * 1000,
       probe: !!probe, logged: new Map(), loggedPhase: null, loggedEpoch: null, freezes: createFreezeMeter(),
       phaseAt: Date.now(), played: false,
       // Every websocket ever accepted: telemetry stays valid for a member even
@@ -514,7 +522,46 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     ws.superseded = true;
     if (room.utterance?.ws === ws) releaseUtterance(room, room.utterance, 'aborted:disconnect');
     if (room.engine.members.has(ws.memberId)) room.engine.leave(ws.memberId, { superseded: true });
+    room.people.delete(ws.memberId);
     record(room, { type: 'superseded', member: ws.memberId });
+  };
+
+  // ------------------------------------------------------------------------- seats
+  //
+  // A page of protocol 2 sends a `seat`, drawn once per page load. Its member belongs to that
+  // seat and not to a socket: a connection lost for any reason but a goodbye leaves the seat
+  // kept for `outageMax`, and the same seat coming back is the same member, without a freeze.
+  const forget = (room, person, outcome) => {
+    clearTimeout(person.expiry);
+    room.people.delete(person.id);
+    if (room.engine.members.has(person.id)) room.engine.leave(person.id, outcome);
+  };
+  // The camera of somebody gone for good: the other side hangs up.
+  const peerLeft = (room, person) => {
+    if (!room.webcam || [...room.people.values()].some(other => other.session === person.session)) return;
+    const left = JSON.stringify({ type: 'webcam', action: 'peer-left', from: person.id });
+    for (const client of room.clients) if (client.readyState === WebSocket.OPEN && !client.superseded) client.send(left);
+    record(room, { type: 'webcam', kind: 'peer-left', from: person.id });
+  };
+  const depart = (room, person) => { forget(room, person); peerLeft(room, person); if (rooms.has(room.id)) broadcast(room); };
+  const cutOff = (room, person) => {
+    Object.assign(person, { ws: null, absentAt: Date.now() });
+    record(room, { type: 'seat', kind: 'kept', member: person.id, ms: room.outageMax });
+    person.expiry = setTimeout(() => {
+      record(room, { type: 'seat', kind: 'expired', member: person.id });
+      depart(room, person);
+    }, room.outageMax);
+    person.expiry.unref?.();
+    if (rooms.has(room.id)) broadcast(room);
+  };
+  // The old socket may still be open on this side: from now on nothing it says or does counts.
+  const sitDown = (room, person, ws) => {
+    const old = person.ws;
+    if (old) { old.replaced = true; if (room.utterance?.ws === old) releaseUtterance(room, room.utterance, 'aborted:disconnect'); room.clients.delete(old); old.terminate(); }
+    clearTimeout(person.expiry);
+    record(room, { type: 'seat', kind: 'resumed', member: person.id, ms: person.absentAt ? Date.now() - person.absentAt : 0 });
+    Object.assign(person, { ws, absentAt: null });
+    room.engine.resume(person.id);
   };
   const attach = server => server.on('upgrade', (request, socket, head) => {
     const refuse = status => { socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`); socket.destroy(); };
@@ -525,7 +572,10 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     const session = sessionFor(request), room = rooms.get(url.searchParams.get('room'));
     // Capacity is per participant: sessions, not sockets. A session may hold a
     // spare socket so a reconnect is not locked out by its dying predecessor.
-    const held = room ? [...room.clients].filter(client => client.session === session).length : 0;
+    const v2 = url.searchParams.get('v') === '2', seat = url.searchParams.get('seat');
+    const mine = room && session ? [...room.people.values()].filter(person => person.session === session) : [];
+    const known = v2 ? mine.find(person => person.seat === seat) : undefined;
+    const held = room ? [...room.clients].filter(client => client.session === session && client !== known?.ws).length : 0;
     const sessions = room ? countSessions(room) : 0;
     const maxCapacity = room?.webcam ? 2 : settings.get('maxClients');
     // A rejected upgrade names its failing condition so the journal can say why.
@@ -533,8 +583,9 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       : !session ? 'session'
       : (!room || !canAccess(session, room)) ? 'access'
       : room.expires <= Date.now() ? 'expired'
+      : (v2 && !/^[a-f0-9]{16,64}$/.test(seat ?? '')) ? 'seat'
       : held >= settings.get('maxSocketsPerSession') ? 'sockets'
-      : (!held && sessions >= maxCapacity) ? 'capacity'
+      : (!held && !mine.length && sessions >= maxCapacity) ? 'capacity'
       : !moviePlayable(room.movieId) ? 'movie' : null;
     if (refused) {
       if (room) record(room, { type: 'refused', reason: refused, path: url.pathname + url.search,
@@ -546,39 +597,53 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
       return refuse('403 Forbidden');
     }
     wss.handleUpgrade(request, socket, head, ws => {
-      const id = randomUUID(); let messages = 0, frames = 0, windowAt = Date.now();
-      ws.session = session; ws.alive = true; ws.memberId = id;
+      // Looked up again: the seat can have expired while the connection was being accepted.
+      const back = v2 ? [...room.people.values()].find(person => person.session === session && person.seat === seat) : undefined;
+      const id = back?.id ?? randomUUID(); let messages = 0, frames = 0, windowAt = Date.now();
+      ws.session = session; ws.alive = true; ws.memberId = id; ws.v2 = v2;
       ws.connectedAt = Date.now(); ws.received = { messages: 0, frames: 0, dropped: 0 };
       const isVi = room.languages?.includes('vi');
-      ws.displayName = session.admin ? (isVi ? 'Hôte / Chủ nhà' : 'Hôte / 호스트') : (isVi ? 'Invité / Khách' : 'Invité / 게스트');
+      const person = back ?? { id, session, seat: v2 ? seat : null, ws, absentAt: null, expiry: null, camera: false,
+        name: session.admin ? (isVi ? 'Hôte / Chủ nhà' : 'Hôte / 호스트') : (isVi ? 'Invité / Khách' : 'Invité / 게스트') };
+      ws.displayName = person.name;
       // A reconnect can arrive while the server still holds the socket it
       // replaces: a phone that changed network or a laptop back from sleep never
       // sent its FIN, and that socket will not report again before the liveness
       // sweep kills it. Its member blocked every start with no-report, then its
       // close paused the séance. It leaves the engine now, without touching
       // wantsPlay; a second tab that is really alive is readmitted by its next message.
-      for (const other of room.clients) if (other.session === session && !other.superseded) supersede(room, other);
-      room.clients.add(ws); room.engine.join(id); room.seenMembers.add(id);
+      // That guess is only needed for an older page: a seat says by itself who comes back.
+      if (back) sitDown(room, back, ws);
+      else {
+        if (!v2) for (const other of room.clients) if (other.session === session && !other.superseded && !other.v2) supersede(room, other);
+        // A page that was reloaded, or whose tab was restored: it takes the place it had left.
+        for (const other of [...room.people.values()]) if (other.session === session && !other.ws) forget(room, other, { superseded: true });
+        room.people.set(id, person);
+      }
+      room.clients.add(ws); if (!back) room.engine.join(id, { v2 }); room.seenMembers.add(id);
       room.memberSessions.set(id, session);
       // The client derives its cadence and buffer targets from these thresholds:
       // shipping them keeps the timing contract explicit instead of hardcoded twice.
       const { minBuffer, lowBuffer, reportTimeout, startDelay } = room.engine;
-      ws.send(JSON.stringify({ type: 'welcome', id, probe: !!room.probe,
+      ws.send(JSON.stringify({ type: 'welcome', id, protocol: 2, bootId, resumed: !!back, probe: !!room.probe,
         languages: room.languages,
         ...(room.voice ? { voice: room.voice } : {}),
         ...(room.webcam ? { webcam: room.webcam } : {}),
-        sync: { minBuffer, lowBuffer, reportTimeout, startDelay, tickMs: cadence.tickMs } }));
+        sync: { minBuffer, lowBuffer, reportTimeout, startDelay, tickMs: cadence.tickMs, outageMax: room.outageMax } }));
       // Arrivée tardive sans rechargement : les pairs déjà en caméra déclarent
       // leur flux au nouveau venu, qui se signale à eux pour renégocier.
       if (room.webcam) {
         for (const other of room.clients) {
           if (other === ws || other.session === ws.session || other.superseded || other.readyState !== WebSocket.OPEN) continue;
-          if (other.webcamActive) ws.send(JSON.stringify({ type: 'webcam', action: 'status', from: other.memberId, name: other.displayName, active: true }));
-          other.send(JSON.stringify({ type: 'webcam', action: 'peer-joined', from: ws.memberId, name: ws.displayName }));
-          record(room, { type: 'webcam', kind: 'peer-joined', from: ws.memberId, to: other.memberId });
+          if (room.people.get(other.memberId)?.camera) ws.send(JSON.stringify({ type: 'webcam', action: 'status', from: other.memberId, name: other.displayName, active: true }));
+          // Somebody back on their seat may still have their picture on the other side: it is for
+          // each to see whether the connection held.
+          const action = back ? 'peer-resumed' : 'peer-joined';
+          other.send(JSON.stringify({ type: 'webcam', action, from: ws.memberId, name: ws.displayName }));
+          record(room, { type: 'webcam', kind: action, from: ws.memberId, to: other.memberId });
         }
       }
-      record(room, { type: 'connect', member: id, name: ws.displayName, admin: !!session.admin,
+      record(room, { type: 'connect', member: id, resumed: !!back || undefined, name: ws.displayName, admin: !!session.admin,
         ua: request.headers['user-agent'], ip: request.socket.remoteAddress,
         sockets: [...room.clients].filter(client => client.session === session).length,
         sessions: countSessions(room), members: room.engine.members.size });
@@ -599,6 +664,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         record(room, { type: 'limit', member: id, reason, dropped: true });
       };
       ws.on('message', (data, isBinary) => {
+        if (ws.replaced) return;
         if (Date.now() - windowAt >= 1000) { windowAt = Date.now(); messages = 0; frames = 0; limited = new Set(); }
         // Les trames PCM ont un budget propre, trois fois le rythme nominal
         // d'une écoute : une rafale est bornée sans toucher le compteur JSON.
@@ -616,7 +682,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         }
         if (++messages > 40) return overBudget('messages');
         if (ws.superseded) {
-          ws.superseded = false; room.engine.join(id);
+          ws.superseded = false; room.engine.join(id); room.people.set(id, person);
           record(room, { type: 'readmitted', member: id });
           broadcast(room);
         }
@@ -627,7 +693,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
             const name = cleanText(message.name).trim();
             if (!name) throw new Error('Pseudo requis.');
             const from = ws.displayName;
-            ws.displayName = name; broadcast(room);
+            ws.displayName = person.name = name; broadcast(room);
             record(room, { type: 'identify', member: id, from, to: name });
             return;
           }
@@ -679,27 +745,32 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         }
       });
       ws.on('close', code => {
+        const gone = { type: 'disconnect', member: id, code, ms: Date.now() - ws.connectedAt,
+          messages: ws.received.messages, frames: ws.received.frames,
+          dropped: ws.received.dropped || undefined, reason: ws.replaced ? 'replaced' : ws.killed ?? (ws.superseded ? 'superseded' : 'client') };
+        if (ws.replaced) return record(room, gone);
         if (room.utterance?.ws === ws) releaseUtterance(room, room.utterance, 'aborted:disconnect');
         room.clients.delete(ws);
+        // Only the page itself says goodbye, with 1000. A reload, a proxy that restarts or a dead
+        // network all look the same from here, and all may come back.
+        if (v2 && rooms.has(room.id)) {
+          record(room, gone);
+          if (code === 1000 || !sessionActive(session)) depart(room, person);
+          else cutOff(room, person);
+          return;
+        }
+        room.people.delete(id);
         // Another live socket of the same session still stands for this person:
         // the departure of this one is not theirs and must not pause the séance.
         const present = [...room.clients].some(client => client.session === ws.session && !client.superseded);
         if (room.engine.members.has(id)) room.engine.leave(id, { superseded: present });
-        record(room, { type: 'disconnect', member: id, code, ms: Date.now() - ws.connectedAt,
-          messages: ws.received.messages, frames: ws.received.frames,
-          dropped: ws.received.dropped || undefined, reason: ws.killed ?? (ws.superseded ? 'superseded' : 'client') });
+        record(room, gone);
         if (!rooms.has(room.id)) return;
         // Le pair restant raccroche sa session WebRTC : le flux n'a plus de
         // destinataire et sa vignette retombe sur l'attente. Un socket supplanté
         // (reconnexion de la même session) n'annonce rien : le pair est toujours
         // là, derrière son socket neuf, et sa vignette doit rester en place.
-        if (room.webcam && ![...room.clients].some(client => client.session === ws.session)) {
-          const left = JSON.stringify({ type: 'webcam', action: 'peer-left', from: id });
-          for (const client of room.clients) {
-            if (client.readyState === WebSocket.OPEN && !client.superseded) client.send(left);
-          }
-          record(room, { type: 'webcam', kind: 'peer-left', from: id });
-        }
+        peerLeft(room, person);
         broadcast(room);
       });
     });
@@ -718,14 +789,17 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         summarize(room, 'expire'); record(room, { type: 'expire' });
         if (room.utterance) releaseUtterance(room, room.utterance, 'closed');
         for (const ws of room.clients) { ws.killed = 'room'; ws.close(1000, 'Room expirée'); }
-        rooms.delete(room.id); continue;
+        empty(room); rooms.delete(room.id); continue;
       }
+      // A session that ended while its viewer was cut off has nobody left to wait for.
+      for (const person of [...room.people.values()]) if (!person.ws && !sessionActive(person.session)) depart(room, person);
       for (const ws of room.clients) {
         if (!ws.alive || !sessionActive(ws.session)) { ws.killed = 'sweep'; ws.terminate(); }
         else { ws.alive = false; ws.ping(); }
       }
     }
   };
+  const empty = room => { for (const person of room.people.values()) clearTimeout(person.expiry); };
   const ticker = setInterval(tick, cadence.tickMs);
   const sweeper = setInterval(sweep, cadence.sweepMs);
 
@@ -754,7 +828,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
         summarize(room, 'remove'); record(room, { type: 'remove' });
         if (room.utterance) releaseUtterance(room, room.utterance, 'closed');
         for (const client of room.clients) { client.killed = 'room'; client.close(1000, 'Room fermée'); }
-        rooms.delete(id);
+        empty(room); rooms.delete(id);
       }
     },
     // A member id stays valid for telemetry even after its socket is gone.
@@ -778,7 +852,7 @@ export function createRoomHub({ origin, settings = createSettings(), sessionFor,
     movieAssigned: movieId => [...rooms.values()].some(room => room.movieId === movieId),
     async close() {
       clearInterval(ticker); clearInterval(sweeper);
-      for (const room of rooms.values()) summarize(room, 'stop');
+      for (const room of rooms.values()) { summarize(room, 'stop'); empty(room); }
       // Une prise encore en vol est un état terminal : l'audio est effacé.
       for (const room of rooms.values()) if (room.utterance) releaseUtterance(room, room.utterance, 'closed');
       for (const ws of wss.clients) ws.terminate();

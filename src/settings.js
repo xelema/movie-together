@@ -9,6 +9,7 @@ export const FIELDS = {
   lowBuffer:            { category: 'sync',     env: 'LOW_BUFFER_SECONDS', def: 3,     min: 1,    max: 299,    unit: 's', dynamic: true },
   reportTimeout:        { category: 'sync',     def: 3,     min: 1,   max: 60,     unit: 's' },
   startDelay:           { category: 'sync',     def: 1,     min: 0.5, max: 30,     unit: 's', step: 0.1 },
+  outageMax:            { category: 'sync',     def: 120,   min: 1,   max: 600,    unit: 's' },
   tickMs:               { category: 'sync',     def: 200,   min: 50,  max: 2000,   unit: 'ms' },
   sweepMs:              { category: 'sync',     def: 10000, min: 1000,max: 120000, unit: 'ms' },
   ttlHours:             { category: 'rooms',    def: 12,    min: 1,   max: 168,    unit: 'h' },
