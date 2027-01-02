@@ -576,7 +576,7 @@ test('a restarted server is read on its own clock, even if the first connection 
 });
 
 test('the page that ran short gathers film before it is ready again, and no other', t => {
-  for (const [ahead, gathers, cause] of [[4, true, 'low-buffer'], [40, false, 'low-buffer'], [4, false, 'seek']]) {
+  for (const [ahead, gathers, cause] of [[4, true, 'low-buffer'], [4, true, 'stale-report'], [4, true, 'resume'], [40, false, 'low-buffer'], [4, false, 'seek'], [4, false, 'join']]) {
     const { video, create } = fakeDom(t);
     const { player, sent } = create();
     inStep(player, video, { ahead });
