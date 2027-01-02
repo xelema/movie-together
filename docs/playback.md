@@ -561,6 +561,33 @@ sous-titres dès qu'on en lit (`public/side-tracks.js`), environ un pour cent du
 
 Une page chargée avant ce changement garde les anciennes règles, dans la même salle.
 
+## Savoir avant le film si ça tiendra
+
+Quand la connexion est plus lente que le film, aucune réserve ne suffit : il faut attendre avant de
+lancer, et savoir combien. Le lecteur joue donc la suite du film à l'avance, une fois par seconde
+(`public/forecast.js`), et affiche sous le titre « Prêt pour tout le film », « Attendre N min avant
+de lancer » ou « Risque de coupure vers 1 h 12 ». Chacun voit aussi la prévision des autres.
+
+- **Le poids du film** vient de `segments.json`, écrit à la préparation à côté des playlists : durée
+  et poids de chaque segment vidéo et audio. Les anciens films le reçoivent au démarrage du serveur
+  (`completeSegmentMaps`). Un passage lourd est donc vu d'avance, pas lissé dans une moyenne.
+- **Le débit** est celui des octets qui arrivent vraiment, tous téléchargements confondus
+  (`LinkMeter`), par tranches de 5 s sur 3 min. La valeur retenue est tenue pendant quatre
+  cinquièmes du temps. Un silence de plus d'une seconde est une coupure, pas une lenteur : il ne
+  compte pas. L'estimation de hls.js ne sert pas, la réserve lui fait croire à un réseau très rapide.
+- **La simulation** charge les segments un par un, dans la limite de ce que l'appareil peut garder,
+  et cherche le premier qui arriverait trop tard pour laisser `lowBuffer` secondes d'avance. « Attendre »
+  n'est proposé que si une attente suffit. Sinon le film s'arrêtera, et l'heure annoncée est celle
+  d'un départ immédiat.
+
+**Après un manque de film**, repartir avec `minBuffer` secondes arrêterait la salle à nouveau
+aussitôt. Si la prévision annonce un autre arrêt dans les cinq minutes, le lecteur à court demande un
+peu d'avance (bloqueur `ahead`, 90 s au plus) tant que des segments arrivent. Ce bloqueur est le seul
+que la salle accepte d'ignorer : « Lancer quand même » (commande `go`) fait repartir tout le monde,
+jusqu'au prochain arrêt.
+
+Sur Safari en HLS natif, le lecteur ne voit pas les téléchargements et n'annonce rien.
+
 ## Un redémarrage du serveur ne se voit pas
 
 Le serveur écrit dans `data/state.json` les séances ouvertes, leurs participants, la position du
