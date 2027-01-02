@@ -2,7 +2,7 @@
 // film is. One file, replaced whole, readable by the server alone. It never holds a token: a
 // session is known by the fingerprint of its cookie, useless to whoever reads the file.
 import { createHash } from 'node:crypto';
-import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const VERSION = 1;
@@ -14,7 +14,8 @@ export const fingerprint = text => createHash('sha256').update(text).digest('hex
 
 export function createState(root, { collect, playing, probes, now = Date.now } = {}) {
   const file = path.join(root, 'state.json'), old = path.join(root, 'rooms.json');
-  let known = null;
+  // No file at all says the same as an empty one.
+  let known = existsSync(old) ? null : '[]';
   let timer = null, sealed = false, warned = false, written = null;
 
   const write = () => {
